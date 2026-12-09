@@ -157,6 +157,25 @@ def test_fixture_sources_together(tmp_path):
             }
         ],
     )
+    write_jsonl(
+        inputs.raw_capture_dir("gmessages", "2026-03-31") / "messages.jsonl",
+        [
+            {
+                "account": "personal",
+                "received_at": "2026-03-31T12:00:00Z",
+                "message": {
+                    "message_id": "m1",
+                    "conversation_id": "c1",
+                    "sender_id": "p1",
+                    "body": "RCS hello",
+                    "timestamp_ms": 1774958400000,
+                    "is_from_me": 0,
+                },
+                "conversation": {"conversation_id": "c1", "name": "Casey", "participants": []},
+                "sender": {"id": "p1", "name": "Casey", "e164": "+14035550101"},
+            }
+        ],
+    )
     jobs = _run(inputs, output, list(replay.RAW_SOURCES))
     assert not [job for job in jobs if job["status"] == "failed"]
     rows = read_jsonl(output.normalized_event_path("2026-03-31"))

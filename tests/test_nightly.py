@@ -112,3 +112,17 @@ def test_telegram_replays_and_feeds_journals_only_when_configured(tmp_path, sour
     telegram = "telegram" in sources
     assert ("replays/telegram" in journal) == telegram
     assert any("--source telegram" in line for line in lines) == telegram
+
+
+def test_google_messages_join_when_gmcli_has_an_archive(tmp_path):
+    store = tmp_path / "recall/gmessages"
+    store.mkdir(parents=True)
+    (store / "gmcli.db").write_text("")
+    raw = tmp_path / "recall/archive/data/raw/gmessages"
+    raw.mkdir(parents=True)
+    result, lines, _ = _nightly(tmp_path, "2026-10-12")
+    assert result.returncode == 0, result.stderr
+    assert any(line.startswith("capture gmessages") for line in lines)
+    assert any("--source gmessages" in line for line in lines)
+    journal = next(line for line in lines if line.startswith("journal"))
+    assert "replays/gmessages" in journal

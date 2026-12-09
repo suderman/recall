@@ -17,6 +17,7 @@ from recall.connectors.bluebubbles.normalize import normalize_bluebubbles_day
 from recall.connectors.calendar.normalize import normalize_calendar_day
 from recall.connectors.email.entities import sync_email_entities
 from recall.connectors.email.normalize import normalize_email_day
+from recall.connectors.gmessages.normalize import normalize_gmessages_day, sync_gmessages_entities
 from recall.connectors.slack.entities import sync_slack_entities
 from recall.connectors.slack.normalize import normalize_slack_day
 from recall.connectors.telegram.entities import sync_telegram_entities
@@ -39,6 +40,7 @@ RAW_SOURCES = {
     "slack": (normalize_slack_day, sync_slack_entities, "messages.jsonl"),
     "bluebubbles": (normalize_bluebubbles_day, sync_bluebubbles_entities, "events.jsonl"),
     "telegram": (normalize_telegram_day, sync_telegram_entities, "updates.jsonl"),
+    "gmessages": (normalize_gmessages_day, sync_gmessages_entities, "messages.jsonl"),
 }
 SOURCES = (*RAW_SOURCES, "email", "calendar")
 

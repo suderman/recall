@@ -15,6 +15,7 @@ Capture first, interpret later.
 | Slack | Daily or incremental API capture; bounded date-range backfill |
 | Telegram | TDLib capture and daemon; offline pending-queue drain; Desktop collection exports |
 | BlueBubbles | Webhooks; bounded REST outage recovery; Messages history export/import |
+| Google Messages | RCS and SMS from a local [gmcli](https://github.com/fdsouvenir/gmcli) archive (`recall capture gmessages`) |
 | Email | Local notmuch queries |
 | Calendar | Local khal queries |
 
@@ -124,7 +125,7 @@ request. See [journals](docs/usage.md#journals).
 2. Replay local mail, calendar, Slack, any BlueBubbles spool and any Telegram
    capture from the oldest journal day through today.
 3. Rebuild search over the archive and every `replays/*` root.
-4. Write a journal entry from mail, calendar, Slack, iMessage and Telegram, with
+4. Write a journal entry from mail, calendar, Slack, iMessage, Telegram and Google Messages, with
    `--select default`, for each of the last seven days
    (`RECALL_CATCHUP_DAYS`) that has none yet. A missed or failed night heals on the
    next run. `recall-nightly DAY...` journals exactly those days instead.

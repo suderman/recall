@@ -4,6 +4,7 @@
 # Layout under RECALL_HOME (default $XDG_DATA_HOME/recall):
 #   archive/          main archive: raw captures, identities, source config
 #   bluebubbles/      optional BlueBubbles receiver root (capture spool)
+#   gmessages/        optional gmcli store (GMCLI_STORE) for Google Messages
 #   replays/<name>/   rebuilt normalized days; every one is indexed
 #   nightly.log       one line per run, kept across reboots
 #
@@ -55,6 +56,15 @@ if [[ -f $archive/config/sources/slack.toml ]]; then
   fi
 fi
 
+# Google Messages: gmcli keeps the phone pairing and its own archive; copy what changed.
+gmcli_store=${GMCLI_STORE:-$home/gmessages}
+if [[ -f $gmcli_store/gmcli.db ]]; then
+  if ! recall capture gmessages --root "$archive" --store "$gmcli_store"; then
+    status=1
+    echo "recall-nightly: Google Messages capture failed; continuing with saved evidence" >&2
+  fi
+fi
+
 # Replay from the oldest journal day through today so late arrivals are included.
 # Journals need the local replay; the other steps only warn and fail the run at the end.
 first=${days[0]:-$today}
@@ -77,6 +87,15 @@ if [[ -f $archive/config/sources/telegram.toml ]]; then
     echo "recall-nightly: Telegram replay failed; using the saved replay" >&2
   fi
   journal_roots+=(--include-root "$home/replays/telegram")
+fi
+
+if [[ -d $archive/data/raw/gmessages ]]; then
+  if ! recall rebuild --root "$archive" --output-root "$home/replays/gmessages" \
+    --from "$first" --to "$today" --timezone "$tz" --source gmessages; then
+    status=1
+    echo "recall-nightly: Google Messages replay failed; using the saved replay" >&2
+  fi
+  journal_roots+=(--include-root "$home/replays/gmessages")
 fi
 
 # Later include roots win identical event IDs; order by name for stability.
