@@ -22,6 +22,7 @@ from recall.storage.references import normalized_citation, raw_reference, resolv
 from recall.synthesize.timeline import _file_link, _literal
 
 FORMAT = "recall-search-v2"
+OLDER_FORMATS = {"recall-search-v1"}
 COLUMNS = (
     "event_id,date,timestamp,instant,source,account,title,text,labels,details,event_json,path,line"
 )
@@ -48,9 +49,16 @@ def _read_only(path: Path) -> sqlite3.Connection:
     return sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True)
 
 
-def _owned(connection: sqlite3.Connection) -> None:
-    if connection.execute("SELECT value FROM metadata WHERE key='format'").fetchone() != (FORMAT,):
-        raise ValueError("Not a Recall search index")
+def _owned(connection: sqlite3.Connection, *, replacing: bool = False) -> None:
+    """Refuse a database this module did not write; a rebuild also replaces older formats."""
+    row = connection.execute("SELECT value FROM metadata WHERE key='format'").fetchone()
+    if row == (FORMAT,):
+        return
+    if replacing and row and row[0] in OLDER_FORMATS:
+        return
+    if row and row[0] in OLDER_FORMATS:
+        raise ValueError("Search index is an older format; run `recall search index` to rebuild it")
+    raise ValueError("Not a Recall search index")
 
 
 def build_index(
@@ -91,7 +99,7 @@ def build_index(
             raise ValueError("Another search index rebuild is running") from exc
         if target.exists():
             with closing(_read_only(target)) as old:
-                _owned(old)
+                _owned(old, replacing=True)
         handle, name = tempfile.mkstemp(prefix=".search-", suffix=".sqlite3", dir=target.parent)
         os.close(handle)
         temporary = Path(name)

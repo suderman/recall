@@ -232,3 +232,19 @@ def test_results_show_each_person_by_a_few_readable_labels(tmp_path: Path) -> No
     text = render_results(by_name)
     assert "People: from Shop Orders / orders@shop.example; Jonathan / me@example.com" in text
     assert "Asbestos" not in text
+
+
+def test_rebuild_replaces_an_older_index_and_queries_explain_it(tmp_path: Path) -> None:
+    paths = RecallPaths.from_root(tmp_path)
+    write(paths, [event("one")])
+    index = paths.derived / "search.sqlite3"
+    index.parent.mkdir(parents=True, exist_ok=True)
+    with sqlite3.connect(index) as db:
+        db.execute("CREATE TABLE metadata(key TEXT PRIMARY KEY, value TEXT NOT NULL)")
+        db.execute("INSERT INTO metadata VALUES('format','recall-search-v1')")
+    with pytest.raises(ValueError, match="older format"):
+        search(index, "Roof")
+
+    build_index([paths], index)
+
+    assert [row["event"]["event_id"] for row in search(index, "Roof")] == ["one"]
