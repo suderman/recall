@@ -66,14 +66,17 @@
         # AGPL-3.0; built separately and only run as its own program.
         packages.gmcli = pkgs.buildGoModule {
           pname = "gmcli";
-          version = "0-unstable-2026-11-16";
+          version = "0-unstable-2026-11-16-libgm-0.2611";
           src = pkgs.fetchFromGitHub {
             owner = "fdsouvenir";
             repo = "gmcli";
             rev = "3de1b225bee0e1eff3962a2d128a7729bb59fa39";
             hash = "sha256-0bH56OhHkvj6eEiagzgO+aOdLlf6HHlp8N6C8CO0eao=";
           };
-          vendorHash = "sha256-FQnd6V+EvsL8l2+wp19gummFdn06ss08nH/4XlNi9JQ=";
+          # Google pairing fails with "unknown error pairing: 3/32" on libgm before
+          # v0.2611.0 (mautrix/gmessages#91). Build against it until gmcli updates.
+          patches = [ ./nix/gmcli-libgm-v0.2611.patch ];
+          vendorHash = "sha256-CFlEDJgnAL6UFxVyYs+/TfVUPLqmE0fVpClLkbDy/Uk=";
           subPackages = [ "." ];
           doCheck = false;
           meta = {
