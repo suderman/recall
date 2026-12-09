@@ -9,7 +9,9 @@ import pytest
 SCRIPT = Path(__file__).parents[1] / "examples/nightly.sh"
 
 
-def _nightly(tmp_path, *days, failed_stage="", failed_day="", existing=(), sources=("slack",)):
+def _nightly(
+    tmp_path, *days, failed_stage="", failed_day="", existing=(), sources=("slack",), slots=None
+):
     home = tmp_path / "recall"
     config = home / "archive/config/sources"
     config.mkdir(parents=True)
@@ -26,20 +28,29 @@ def _nightly(tmp_path, *days, failed_stage="", failed_day="", existing=(), sourc
     stub = binary / "recall"
     stub.write_text(
         "#!/usr/bin/env bash\n"
-        'echo "$*" >> "$COMMAND_LOG"\n'
+        'echo "$* pi=${PI_CODING_AGENT_DIR##*/}" >> "$COMMAND_LOG"\n'
         'if [[ $1 == "$FAILED_STAGE" ]]; then exit 2; fi\n'
         'if [[ $1 == journal && " $* " == *" --from $FAILED_DAY "* ]]; then exit 3; fi\n'
+        "if [[ $1 == journal && $PI_CODING_AGENT_DIR == */exhausted ]]; then exit 4; fi\n"
     )
     stub.chmod(0o700)
+    env = {"PI_CODING_AGENT_DIR": str(tmp_path / "pi")}
+    if slots is not None:
+        # June stub: print the next slot from the list on each pick.
+        (tmp_path / "slots").write_text("".join(f"{slot}\n" for slot in slots))
+        june = binary / "june"
+        june.write_text('#!/usr/bin/env bash\nhead -1 "$SLOTS"; sed -i 1d "$SLOTS"\n')
+        june.chmod(0o700)
+        env = {"SLOTS": str(tmp_path / "slots")}
     result = subprocess.run(
         ["bash", str(SCRIPT), *days],
         env={
-            **os.environ,
+            **{k: v for k, v in os.environ.items() if k != "PI_CODING_AGENT_DIR"},
             "PATH": f"{binary}:{os.environ['PATH']}",
             "RECALL_HOME": str(home),
             "RECALL_AUTHOR": "Jon Suderman",
             "RECALL_JOURNAL_OUTPUT": str(journal),
-            "PI_CODING_AGENT_DIR": str(tmp_path / "pi"),
+            **env,
             "COMMAND_LOG": str(commands),
             "FAILED_STAGE": failed_stage,
             "FAILED_DAY": failed_day or "none",
@@ -126,3 +137,22 @@ def test_google_messages_join_when_gmcli_has_an_archive(tmp_path):
     assert any("--source gmessages" in line for line in lines)
     journal = next(line for line in lines if line.startswith("journal"))
     assert "replays/gmessages" in journal
+
+
+def test_journal_days_repick_and_retry_when_a_login_is_exhausted(tmp_path):
+    # Day one: picked login is exhausted, retry picks a fresh one. Day two: the same
+    # login is picked twice, so it fails without a pointless retry.
+    slots = ["exhausted", "pi1", "exhausted", "exhausted"]
+    result, lines, _ = _nightly(tmp_path, "2026-10-11", "2026-10-12", slots=slots)
+    journals = [
+        (line.split("--from ")[1].split()[0], line.split("pi=")[1])
+        for line in lines
+        if line.startswith("journal")
+    ]
+    assert journals == [
+        ("2026-10-11", "exhausted"),
+        ("2026-10-11", "pi1"),
+        ("2026-10-12", "exhausted"),
+    ]
+    assert result.returncode == 1
+    assert "retrying on another Pi login" in result.stderr

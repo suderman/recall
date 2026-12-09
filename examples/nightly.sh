@@ -14,8 +14,9 @@
 #
 # Journal generation sends the selected evidence to the configured model. The
 # runner needs RECALL_NODE_EXECUTABLE and RECALL_PI_SDK, and a Pi agent directory
-# with credentials. When PI_CODING_AGENT_DIR is unset and June is installed, the
-# loop uses the Pi login June picks.
+# with credentials. When PI_CODING_AGENT_DIR is unset and June is installed, each
+# day uses the Pi login June picks then, and a failed day retries once on another
+# login, so one account reaching its usage limit does not stop the rest.
 set -euo pipefail
 
 home=${RECALL_HOME:-${XDG_DATA_HOME:-$HOME/.local/share}/recall}
@@ -41,11 +42,15 @@ status=0
 mkdir -p "$home"
 trap 'rc=$?; printf "%s exit=%s days=%s\n" "$(date -Is)" "$rc" "${days[*]:--}" >>"$home/nightly.log"' EXIT
 
-if [[ -z ${PI_CODING_AGENT_DIR-} ]] && command -v june >/dev/null; then
-  if slot=$(june accounts pick pi 2>/dev/null); then
-    export PI_CODING_AGENT_DIR=$HOME/.local/state/june/accounts/$slot
-  fi
-fi
+june_pick=0
+[[ -z ${PI_CODING_AGENT_DIR-} ]] && command -v june >/dev/null && june_pick=1
+# Point Pi at the login June ranks best now; fail when it cannot or picks the same one.
+pick_pi() {
+  local slot
+  ((june_pick)) && slot=$(june accounts pick pi 2>/dev/null) && [[ -n $slot ]] || return 1
+  [[ ${PI_CODING_AGENT_DIR-} != "$HOME/.local/state/june/accounts/$slot" ]] || return 1
+  export PI_CODING_AGENT_DIR=$HOME/.local/state/june/accounts/$slot
+}
 
 # Continue from saved evidence after a capture failure, but fail the service
 # at the end so its failure alert still reaches the author.
@@ -109,13 +114,20 @@ if ! recall search index --root "$archive" "${index_roots[@]}"; then
 fi
 
 # One day per build, so one bad day does not block the others.
+journal() {
+  recall journal build --root "$home/replays/local" "${journal_roots[@]}" \
+    --people-root "$archive" --from "$1" --to "$1" --timezone "$tz" \
+    --author "$author" --select default --output "$output"
+}
 for day in "${days[@]}"; do
-  if ! recall journal build --root "$home/replays/local" "${journal_roots[@]}" \
-    --people-root "$archive" --from "$day" --to "$day" --timezone "$tz" \
-    --author "$author" --select default --output "$output"; then
-    status=1
-    echo "recall-nightly: journal for $day failed" >&2
+  pick_pi || true
+  journal "$day" && continue
+  if pick_pi; then
+    echo "recall-nightly: journal for $day failed; retrying on another Pi login" >&2
+    journal "$day" && continue
   fi
+  status=1
+  echo "recall-nightly: journal for $day failed" >&2
 done
 
 exit "$status"
