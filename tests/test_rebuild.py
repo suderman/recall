@@ -145,9 +145,6 @@ def test_fixture_sources_together(tmp_path):
             shutil.copy(fixtures / fixture_source / filename, target / filename)
     import json
 
-    from recall.connectors.asana.importer import import_asana_export
-
-    import_asana_export(inputs, export_path=fixtures / "asana", account="work")
     payload = json.loads((fixtures / "bluebubbles/new_message.json").read_text())
     write_jsonl(
         inputs.raw_capture_dir("bluebubbles", "2026-03-31") / "events.jsonl",

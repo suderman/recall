@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import json
 import time
 from dataclasses import replace
 from pathlib import Path
@@ -9,11 +8,8 @@ import typer
 
 from recall.config import resolve_root
 from recall.connectors.telegram.capture import (
-    append_telegram_update,
     capture_telegram_updates,
-    load_update_payload,
 )
-from recall.connectors.telegram.client import FileTelegramClient
 from recall.connectors.telegram.config import load_telegram_config, resolve_tdlib_state_dir
 from recall.connectors.telegram.drain import PendingTelegramClient
 from recall.connectors.telegram.entities import (
@@ -28,7 +24,6 @@ from recall.connectors.telegram.tdlib import (
 )
 from recall.storage.paths import RecallPaths
 from recall.storage.state import get_connector_cursor, list_connector_cursors
-from recall.voice_corpus import after_publication
 
 DEFAULT_DAEMON_POLL_SECONDS = 5.0
 DEFAULT_DAEMON_IDLE_SLEEP_SECONDS = 2.0
@@ -45,41 +40,6 @@ def _tdlib_log_verbosity_option() -> int | None:
 
 def _paths_for(root: Path | None) -> RecallPaths:
     return RecallPaths.from_root(resolve_root(root))
-
-
-def _capture_updates_from_file(
-    *,
-    updates_file: Path,
-    account: str,
-    root: Path | None,
-    after_update_id: int | None,
-    limit: int | None,
-    mode: str,
-) -> None:
-    paths = _paths_for(root)
-    paths.ensure_directories()
-    client = FileTelegramClient.from_path(updates_file)
-    result = capture_telegram_updates(
-        paths,
-        client=client,
-        account=account,
-        after_update_id=after_update_id,
-        limit=limit,
-        capture_mode=mode,
-    )
-    typer.echo(f"mode={mode}")
-    typer.echo(f"account={account}")
-    typer.echo(f"updates_file={updates_file}")
-    typer.echo(f"after_update_id={after_update_id if after_update_id is not None else '-'}")
-    typer.echo(f"captured_updates={result.captured_updates}")
-    typer.echo("dates_written=" + (",".join(result.dates_written) if result.dates_written else "-"))
-    typer.echo(
-        f"last_update_id={result.last_update_id if result.last_update_id is not None else '-'}"
-    )
-    if result.cursor is not None:
-        typer.echo(f"cursor_key={result.cursor.cursor_key}")
-        typer.echo(f"cursor_value={result.cursor.cursor_value}")
-    typer.echo("next_step=run 'recall normalize telegram --date YYYY-MM-DD'")
 
 
 def _capture_updates_from_tdlib(
@@ -151,122 +111,6 @@ def _resolve_after_update_id(
     if cursor is None:
         return None
     return int(cursor.cursor_value)
-
-
-def append_telegram(
-    payload_path: Path = typer.Argument(..., exists=True, resolve_path=True),
-    update_type: str = typer.Option(..., "--update-type", help="Raw Telegram update type."),
-    update_id: int | None = typer.Option(None, "--update-id", help="TDLib update id to store."),
-    account: str | None = typer.Option(None, "--account", help="Telegram account label to record."),
-    received_at: str | None = typer.Option(
-        None,
-        "--received-at",
-        help="Override the receive timestamp with an ISO-8601 value.",
-    ),
-    root: Path | None = typer.Option(
-        None,
-        "--root",
-        file_okay=False,
-        dir_okay=True,
-        resolve_path=True,
-        help="Workspace root to use.",
-    ),
-) -> None:
-    """Append one Telegram raw update envelope from a JSON file."""
-
-    paths = _paths_for(root)
-    paths.ensure_directories()
-    config = load_telegram_config(paths)
-    resolved_account = account or config.account
-    payload = load_update_payload(payload_path)
-    result = append_telegram_update(
-        paths,
-        account=resolved_account,
-        payload=payload,
-        update_type=update_type,
-        update_id=update_id,
-        received_at=received_at,
-        capture_mode="manual",
-    )
-    typer.echo("mode=append")
-    typer.echo(f"account={resolved_account}")
-    typer.echo(f"payload={payload_path}")
-    typer.echo(f"raw_dir={result.raw_dir}")
-    typer.echo(f"updates={result.updates_path}")
-    if result.cursor is not None:
-        typer.echo(f"cursor_key={result.cursor.cursor_key}")
-        typer.echo(f"cursor_value={result.cursor.cursor_value}")
-    typer.echo(f"next_step=run 'recall normalize telegram --date {result.date}'")
-
-
-def capture_telegram_once(
-    updates_file: Path = typer.Argument(..., exists=True, resolve_path=True),
-    account: str | None = typer.Option(None, "--account", help="Telegram account label to record."),
-    after_update_id: int | None = typer.Option(
-        None,
-        "--after-update-id",
-        help="Only capture updates newer than this id.",
-    ),
-    root: Path | None = typer.Option(
-        None,
-        "--root",
-        file_okay=False,
-        dir_okay=True,
-        resolve_path=True,
-        help="Workspace root to use.",
-    ),
-) -> None:
-    """Capture one Telegram update from a file-backed update stream."""
-
-    paths = _paths_for(root)
-    config = load_telegram_config(paths)
-    resolved_account = account or config.account
-    _capture_updates_from_file(
-        updates_file=updates_file,
-        account=resolved_account,
-        root=root,
-        after_update_id=after_update_id,
-        limit=1,
-        mode="once",
-    )
-
-
-def run_telegram_capture(
-    updates_file: Path = typer.Argument(..., exists=True, resolve_path=True),
-    account: str | None = typer.Option(None, "--account", help="Telegram account label to record."),
-    after_update_id: int | None = typer.Option(
-        None,
-        "--after-update-id",
-        help="Only capture updates newer than this id.",
-    ),
-    max_updates: int | None = typer.Option(
-        None,
-        "--max-updates",
-        min=1,
-        help="Stop after capturing this many updates.",
-    ),
-    root: Path | None = typer.Option(
-        None,
-        "--root",
-        file_okay=False,
-        dir_okay=True,
-        resolve_path=True,
-        help="Workspace root to use.",
-    ),
-) -> None:
-    """Capture a batch of Telegram updates from a file-backed update stream."""
-
-    paths = _paths_for(root)
-    config = load_telegram_config(paths)
-    resolved_account = account or config.account
-    _capture_updates_from_file(
-        updates_file=updates_file,
-        account=resolved_account,
-        root=root,
-        after_update_id=after_update_id,
-        limit=max_updates,
-        mode="run",
-    )
 
 
 def capture_telegram_tdlib_once(
@@ -484,12 +328,6 @@ def drain_telegram_pending(
 
 def normalize_telegram(
     date: str = typer.Option(..., "--date", help="Date to normalize in YYYY-MM-DD format."),
-    voice_policy: Path | None = typer.Option(
-        None, "--voice-policy", help="Opt in to local voice collection after publication."
-    ),
-    voice_account: str | None = typer.Option(
-        None, "--voice-account", help="Explicit account for voice collection only."
-    ),
     root: Path | None = typer.Option(
         None,
         "--root",
@@ -501,11 +339,6 @@ def normalize_telegram(
 ) -> None:
     """Normalize one day of captured Telegram raw updates."""
 
-    if (voice_policy is None) != (voice_account is None) or (
-        voice_account is not None
-        and (not voice_account.strip() or voice_account != voice_account.strip())
-    ):
-        raise typer.BadParameter("Use --voice-policy with an explicit nonblank --voice-account")
     paths = _paths_for(root)
     paths.ensure_directories()
     event_path, artifact_path = normalize_telegram_day(paths, date=date)
@@ -516,14 +349,6 @@ def normalize_telegram(
         f"next_step=run 'recall entities sync telegram --date {date}' or "
         f"'recall artifacts show --date {date} --source telegram'"
     )
-    if voice_policy is not None:
-        assert voice_account is not None
-        report = after_publication(
-            paths, day=date, source="telegram", account=voice_account, policy_path=voice_policy
-        )
-        typer.echo("voice=" + json.dumps(report, ensure_ascii=True, sort_keys=True))
-        if not report["verified_current"]:
-            raise typer.Exit(1)
 
 
 def sync_telegram_entities(

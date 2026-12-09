@@ -74,15 +74,18 @@ def test_local_queries_and_failure_do_not_erase_prior_evidence(tmp_path, monkeyp
 def test_interrupted_publication_resumes_without_resetting_input(tmp_path, monkeypatch):
     inputs = RecallPaths.from_root(tmp_path / "inputs")
     output = RecallPaths.from_root(tmp_path / "output")
-    raw = inputs.raw_capture_dir("asana", "2026-03-31") / "events.jsonl"
+    raw = inputs.raw_capture_dir("bluebubbles", "2026-03-31") / "events.jsonl"
+    payload = json.loads(
+        (Path(__file__).parent / "fixtures/bluebubbles/new_message.json").read_text()
+    )
     write_jsonl(
         raw,
         [
             {
-                "event_type": "task",
-                "account": "work",
+                "event_type": "new-message",
+                "account": "personal",
                 "received_at": "2026-03-31T12:00:00Z",
-                "payload": {"gid": "1", "name": "Task"},
+                "payload": payload,
             }
         ],
     )
@@ -92,7 +95,7 @@ def test_interrupted_publication_resumes_without_resetting_input(tmp_path, monke
         output,
         first="2026-03-31",
         last="2026-04-01",
-        sources=["asana"],
+        sources=["bluebubbles"],
     )
     publish = replay._publish_day
 
@@ -102,7 +105,7 @@ def test_interrupted_publication_resumes_without_resetting_input(tmp_path, monke
         publish(output, source, day, *args)
 
     # Both days have input, so the second publication is reached.
-    write_jsonl(inputs.raw_capture_dir("asana", "2026-04-01") / "events.jsonl", [])
+    write_jsonl(inputs.raw_capture_dir("bluebubbles", "2026-04-01") / "events.jsonl", [])
     monkeypatch.setattr(replay, "_publish_day", interrupt)
     with pytest.raises(KeyboardInterrupt):
         run()

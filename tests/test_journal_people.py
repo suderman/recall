@@ -6,14 +6,13 @@ from typing import Any
 
 import pytest
 from test_journals import DAY, TZ, runner_config, runner_env, workspace
-from test_slack_backfill import History
 from typer.testing import CliRunner
 
 from recall.cli.main import app
 from recall.entities.storage import upsert_identities, upsert_persons, upsert_resolutions
 from recall.storage.jsonl import read_jsonl, write_jsonl
 from recall.storage.paths import RecallPaths
-from recall.synthesize import generate, journal, run
+from recall.synthesize import generate, journal
 
 AUTHOR = "Example"
 PREFERENCE = """[[person]]
@@ -352,7 +351,7 @@ def test_relocated_people_root_and_relevant_drift_during_preparation(tmp_path, m
         prepare(paths, entities)
 
 
-def test_prepare_build_and_run_forward_context_without_real_provider(tmp_path, monkeypatch):
+def test_prepare_and_build_forward_context_without_real_provider(tmp_path, monkeypatch):
     paths, entities, _ = fixture(tmp_path)
     cli = CliRunner()
     common = [
@@ -392,52 +391,6 @@ def test_prepare_build_and_run_forward_context_without_real_provider(tmp_path, m
     assert "cached" in cli.invoke(app, args, env=runner_env(tmp_path)).output
     assert len(calls) == 1
 
-    def replay(source, destination, **kwargs):
-        write_jsonl(
-            destination.normalized_event_path(DAY), read_jsonl(paths.normalized_event_path(DAY))
-        )
-        write_jsonl(
-            destination.state / "rebuild/manifest.jsonl",
-            read_jsonl(paths.state / "rebuild/manifest.jsonl"),
-        )
-        return [{"date": DAY, "status": "success", "source": "email"}]
-
-    monkeypatch.setattr(run, "rebuild_range", replay)
-    rows = list(
-        run.run_journals(
-            paths,
-            workspace=tmp_path / "run",
-            first=DAY,
-            last=DAY,
-            sources=["email"],
-            author=AUTHOR,
-            timezone_name=TZ,
-            people_root=entities,
-            **runner_config(tmp_path),
-        )
-    )
-    assert rows[-1]["status"] == "generated" and len(calls) == 2
-    assert json.loads((tmp_path / "run/run.json").read_text())["people_root"] == str(entities.root)
-    result = cli.invoke(
-        app,
-        [
-            "journal",
-            "run",
-            "--from",
-            DAY,
-            "--to",
-            DAY,
-            "--workspace",
-            str(tmp_path / "cli-run"),
-            "--source",
-            "email",
-            *common,
-        ],
-        env=runner_env(tmp_path),
-    )
-    assert result.exit_code == 0, result.output
-    assert len(calls) == 3
-
 
 @pytest.mark.parametrize("stage", ["after-load", "after-projection"])
 def test_projection_rejects_people_file_races(tmp_path, monkeypatch, stage):
@@ -473,37 +426,6 @@ def test_input_export_cannot_write_into_people_source_data(tmp_path):
         app, ["journal", "input-view", "--packet", str(packet), "--output", str(target)]
     )
     assert result.exit_code != 0 and not target.exists()
-
-
-@pytest.mark.parametrize("invalid", ["missing", "malformed", "overlap"])
-def test_run_rejects_bad_people_root_before_capture_or_workspace_writes(
-    tmp_path, monkeypatch, invalid
-):
-    paths, entities, config = fixture(tmp_path)
-    target = tmp_path / "run"
-    if invalid == "missing":
-        entities = RecallPaths.from_root(tmp_path / "missing")
-    elif invalid == "malformed":
-        config.write_text("invalid = true\n")
-    else:
-        target = entities.root / "run"
-    monkeypatch.setattr(run, "backfill_slack", lambda *a, **kw: pytest.fail("No capture"))
-    with pytest.raises(ValueError):
-        list(
-            run.run_journals(
-                paths,
-                workspace=target,
-                first=DAY,
-                last=DAY,
-                sources=["slack"],
-                author=AUTHOR,
-                timezone_name=TZ,
-                people_root=entities,
-                slack_client=History(),
-                **runner_config(tmp_path),
-            )
-        )
-    assert not target.exists()
 
 
 def test_naming_change_invalidates_build_cache_without_editing_old_revision(tmp_path, monkeypatch):
