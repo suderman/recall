@@ -4,8 +4,8 @@ Recall is a local-first personal archive. It collects messages, email and calend
 entries so I can search past events and turn saved evidence into readable daily
 journals.
 
-Raw evidence and daily normalized events are the archive. Journals, timelines
-and the search index are derived views, not substitutes for that evidence.
+Raw evidence and daily normalized events are the archive. Journals and the
+search index are derived views, not substitutes for that evidence.
 Capture first, interpret later.
 
 ## What works
@@ -13,22 +13,22 @@ Capture first, interpret later.
 | Source | Available input |
 | --- | --- |
 | Slack | Daily or incremental API capture; bounded date-range backfill |
-| Telegram | TDLib capture and daemon; offline pending-queue drain; Desktop collection exports |
+| Telegram | TDLib capture daemon; offline pending-queue drain |
 | BlueBubbles | Webhooks; bounded REST outage recovery; Messages history export/import |
 | Google Messages | RCS and SMS from a local [gmcli](https://github.com/fdsouvenir/gmcli) archive (`recall capture gmessages`) |
 | Email | Local notmuch queries |
 | Calendar | Local khal queries |
 | Contacts | Local vCards (vdirsyncer) name people across sources |
 
-Recall also has cross-source identity resolution, source-native attachment
-metadata and optional byte downloads, isolated replay, SQLite full-text search,
-and cited Org journal generation through Pi.
+Recall also has cross-source identity resolution, attachment metadata, isolated
+replay, SQLite full-text search, a cross-channel list of unanswered messages, and
+cited Org journal generation through Pi.
 
-There is no web UI. The nightly loop is available as `recall-nightly`; scheduling
-needs host configuration. Worklogs, broader remote backfill and fuzzy cross-source
-deduplication are not implemented. Capture and real-world media coverage still
-need validation. A passing hash or citation
-check does not prove complete history or a journal's factual claims.
+There is no web UI. The nightly loop is `recall-nightly`; on kit, the
+[NixOS module](https://github.com/suderman/nixos/blob/main/modules/home/default/options/recall.nix)
+schedules it and runs the capture services. Worklogs, voice and fuzzy cross-source
+deduplication are not implemented. A passing hash or citation check does not prove
+complete history or a journal's factual claims.
 
 ## Get started
 
@@ -58,10 +58,8 @@ Use explicit roots when working with another archive.
 
 Copy the needed [source config examples](config/sources/) to `.toml` files in
 that workspace and set their credential environment variables, either exported
-or in the workspace's own owner-only `.env`. Keep
-`artifact_download_policy = "metadata-only"` unless byte acquisition is intended.
-For BlueBubbles, replace the example token and LAN settings before serving.
-See [source setup](docs/usage.md#source-setup).
+or in the workspace's own owner-only `.env`. For BlueBubbles, replace the example token and LAN settings before serving.
+See [sources](docs/usage.md#sources).
 
 ## Search saved history
 
@@ -78,7 +76,7 @@ recall search status --root /path/to/archive --json
 
 Results cite saved evidence. Person lookup keeps ambiguous identities separate.
 The index is a snapshot; inspect its date bounds and freshness before treating
-an empty result as meaningful. See [search and recall](docs/usage.md#search-and-recall).
+an empty result as meaningful. See [search](docs/usage.md#search).
 
 ## See what is waiting on you
 
@@ -116,38 +114,35 @@ recall rebuild --root /path/to/archive --output-root /path/to/replay \
 
 Input and output roots must not overlap. Missing and failed sources remain
 visible in coverage records. Review the replay before including it in an index
-or journal. See [replay and backfill](docs/usage.md#replay-and-backfill).
+or journal. See [replay](docs/usage.md#replay).
 
-## Make a journal preview
+## Write a journal entry
 
 Journal generation uses the Pi SDK with a fixed single-request policy. Configure
 `RECALL_NODE_EXECUTABLE` and `RECALL_PI_SDK` with absolute Node executable and SDK
-entry-module paths, or pass `--node-executable` and `--pi-sdk`. Both generation
-commands enforce an input byte budget. No alternate CLI runner exists.
-It sends evidence to the selected provider, so approve transmission before running:
+entry-module paths, or pass `--node-executable` and `--pi-sdk`. Generation
+enforces an input byte budget and sends evidence to the selected provider:
 
 ```bash
 recall journal build --root /path/to/replay \
   --from 2026-03-27 --to 2026-04-02 --timezone America/Edmonton \
-  --author "Your name" --output /path/to/preview
+  --author "Your name" --select default --output /path/to/journal
 ```
 
-`--select default` on `journal input-view` or `journal build` chooses a bounded
-day without hand-picking events. It drops credential-like text, bulk and
+`--select default` fits each day into the budget without hand-picking events. It drops credential-like text, bulk and
 automated mail, then the largest emails, and lists every omission with its reason.
 
 The runner saves immutable cited revisions, resumes unchanged days and refuses
-to overwrite edited entries. Review claims and omissions before using
-`recall journal publish`. Preparation, inspection and publication need no model
+to overwrite edited entries. `journal prepare` and `journal inspect` need no model
 request. See [journals](docs/usage.md#journals).
 
 ## Nightly loop
 
 [`examples/nightly.sh`](examples/nightly.sh), packaged as `recall-nightly`, runs end to end:
 
-1. Capture new Slack messages.
-2. Replay local mail, calendar, Slack, any BlueBubbles spool and any Telegram
-   capture from the oldest journal day through today.
+1. Capture new Slack and Google Messages, and sync names from the address book.
+2. Replay local mail, calendar, Slack, any BlueBubbles spool, Telegram and Google
+   Messages from the oldest journal day through today.
 3. Rebuild search over the archive and every `replays/*` root.
 4. Write a journal entry from mail, calendar, Slack, iMessage, Telegram and Google Messages, with
    `--select default`, for each of the last seven days
@@ -157,8 +152,7 @@ request. See [journals](docs/usage.md#journals).
 It expects the layout under `$XDG_DATA_HOME/recall`: `archive/`, an optional
 `bluebubbles/` receiver root, and `replays/`. Each run appends one line to
 `nightly.log` there, so its result survives a reboot even when the system journal
-does not. The [service and timer examples](examples/systemd/) need the author name
-and runner paths reviewed per host. When `PI_CODING_AGENT_DIR` is unset and June is
+does not. When `PI_CODING_AGENT_DIR` is unset and June is
 installed, the loop uses the Pi login `june accounts pick pi` chooses.
 
 Entries go straight to `~/org/journal` (`RECALL_JOURNAL_OUTPUT`). Edit any entry
@@ -197,8 +191,7 @@ ruff format --check src tests
 
 `nix build --no-link` builds the standalone CLI package. Use `git+file:///path/to/recall`
 for local flake overrides. A `path:` input copies ignored files, including `.env`,
-into the world-readable Nix store. Deployment examples in [examples/systemd/](examples/systemd/)
-need host-specific paths, persistence and credentials checked before use.
+into the world-readable Nix store.
 
 Detailed commands and safety limits live in the [usage guide](docs/usage.md).
 Project contracts, working rules, TODOs and validation progress live outside
