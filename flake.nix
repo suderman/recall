@@ -62,6 +62,27 @@
           };
         };
 
+        # Google Messages (RCS/SMS) archiver on mautrix's libgm, read by `recall capture gmessages`.
+        # AGPL-3.0; built separately and only run as its own program.
+        packages.gmcli = pkgs.buildGoModule {
+          pname = "gmcli";
+          version = "0-unstable-2026-11-16";
+          src = pkgs.fetchFromGitHub {
+            owner = "fdsouvenir";
+            repo = "gmcli";
+            rev = "3de1b225bee0e1eff3962a2d128a7729bb59fa39";
+            hash = "sha256-0bH56OhHkvj6eEiagzgO+aOdLlf6HHlp8N6C8CO0eao=";
+          };
+          vendorHash = "sha256-FQnd6V+EvsL8l2+wp19gummFdn06ss08nH/4XlNi9JQ=";
+          subPackages = [ "." ];
+          doCheck = false;
+          meta = {
+            description = "Google Messages archiver";
+            license = pkgs.lib.licenses.agpl3Plus;
+            mainProgram = "gmcli";
+          };
+        };
+
         apps.default = {
           type = "app";
           program = "${self.packages.${system}.default}/bin/recall";
