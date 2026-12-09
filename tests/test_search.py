@@ -208,7 +208,7 @@ def test_results_show_each_person_by_a_few_readable_labels(tmp_path: Path) -> No
             f"INSERT INTO identity_aliases VALUES('{me}',?)",
             [("Jon Suderman",), ("Jonathan",), ("Asbestos disposal",), ("Jon S",)],
         )
-        db.execute("INSERT INTO identities VALUES('telegram_1','118682632','Email')")
+        db.execute("INSERT INTO identities VALUES('telegram_1','118682632','Telegram user ID')")
         db.executemany(
             "INSERT INTO identity_aliases VALUES('telegram_1',?)",
             [("@ness",), ("Janessa Suderman",), ("U024FEL01",)],
@@ -235,7 +235,7 @@ def test_results_show_each_person_by_a_few_readable_labels(tmp_path: Path) -> No
     assert people[0]["labels"] == ["Shop Orders", "orders@shop.example"]
     # The message's own name for that address, not one matched from years of mail.
     assert people[1]["labels"] == ["Jon", "me@example.com"]
-    assert "Email" not in json.dumps(people)
+    assert "Email" not in json.dumps(people) and "user ID" not in json.dumps(people)
 
     text = render_results(by_name)
     assert "People: from Shop Orders / orders@shop.example; Jon / me@example.com" in text
@@ -244,6 +244,8 @@ def test_results_show_each_person_by_a_few_readable_labels(tmp_path: Path) -> No
     # Chat: a name, then the username; the numeric ID is last.
     (chat_result,) = search(index, "reader", sources=["telegram"])
     assert chat_result["people"][0]["labels"] == ["Janessa Suderman", "@ness"]
+    # The number and U024FEL01 are counted; the "Telegram user ID" kind tag is not.
+    assert chat_result["people"][0]["more_labels"] == 2
 
 
 def test_rebuild_replaces_an_older_index_and_queries_explain_it(tmp_path: Path) -> None:

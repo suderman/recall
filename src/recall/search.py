@@ -442,6 +442,11 @@ GENERIC_LABEL_IDENTITIES = 25
 LABELS_SHOWN = 2
 PEOPLE_SHOWN = 6
 HANDLE = re.compile(r"^\S+@\S+$|^\+\d{7,}$|^@\w+$")
+# The kind tags connectors store as an identity's label, such as "Slack user ID".
+KIND_LABEL = re.compile(
+    r"^(BlueBubbles|Email|Google Messages|Slack|Telegram)( (bot|profile|user|chat))?"
+    r" (ID|address|email|handle|phone)$"
+)
 # Opaque source IDs: Telegram's numbers, Slack's U024FEL01.
 SOURCE_ID = re.compile(r"^\d+$|^(?=[A-Z0-9]*\d)[A-Z0-9]{6,}$")
 
@@ -483,7 +488,7 @@ def _people(
             for (label,) in connection.execute(
                 "SELECT label FROM identity_labels WHERE identity_id=? ORDER BY label", (identity,)
             )
-            if label not in generic
+            if label not in generic and not KIND_LABEL.match(label)
         ]
 
         def rank(label: str) -> tuple[int, int, str]:
