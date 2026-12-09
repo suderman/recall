@@ -640,3 +640,29 @@ def test_chat_label_aliases_never_act_as_another_persons_address(tmp_path) -> No
         bound = dict(connection.execute("select identity_id, person_id from identities"))
     assert bound["ident_bb_ness"] == "person_ness"
     assert bound["ident_bb_connie"] is None
+
+
+def test_upsert_identities_updates_an_id_seen_under_another_spelling(tmp_path) -> None:
+    paths = RecallPaths.from_root(tmp_path)
+
+    def identity(value, label):
+        return {
+            "identity_id": "ident_email_jeanine_example_com",
+            "person_id": None,
+            "source": "email",
+            "kind": "email",
+            "value": value,
+            "label": label,
+            "is_primary": False,
+            "status": "active",
+            "valid_from": None,
+            "valid_to": None,
+            "created_at": "2010-05-11T20:56:19Z",
+        }
+
+    upsert_identities(paths, [identity("Jeanine@Example.com", "first")])
+    upsert_identities(paths, [identity("jeanine@example.com", "second")])
+
+    with sqlite3.connect(paths.database) as db:
+        rows = db.execute("select value, label from identities").fetchall()
+    assert rows == [("Jeanine@Example.com", "second")]

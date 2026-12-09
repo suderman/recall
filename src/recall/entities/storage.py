@@ -65,6 +65,15 @@ def upsert_identities(
 
     with engine.begin() as connection:
         for row in rows:
+            # The ID is authoritative. Spellings that normalize to the same ID, such as
+            # an address in two letter cases, update the stored row instead of colliding.
+            stored = connection.execute(
+                sa.select(identities.c.source, identities.c.kind, identities.c.value).where(
+                    identities.c.identity_id == row["identity_id"]
+                )
+            ).first()
+            if stored is not None:
+                row = {**row, **stored._asdict()}
             statement = sqlite_insert(identities).values(**row)
             if preserve_existing:
                 connection.execute(statement.on_conflict_do_nothing())
