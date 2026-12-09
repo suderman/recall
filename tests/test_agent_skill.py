@@ -73,6 +73,7 @@ def test_skill_wrapper_quotes_arguments_and_uses_its_checkout(
         ["person", "Alex", "--root", "/other"],
         ["project", "Roof", "--index=/other.sqlite3"],
         ["query", "--", "word"],
+        ["waiting", "--include-root", "/other"],
     ],
 )
 def test_skill_wrapper_rejects_write_commands_and_archive_overrides(
@@ -87,6 +88,30 @@ def test_skill_wrapper_rejects_write_commands_and_archive_overrides(
     assert result.stderr
 
 
+def test_skill_wrapper_runs_waiting_outside_search(
+    wrapper: tuple[Path, Path, dict[str, str]], tmp_path: Path
+) -> None:
+    script, root, environment = wrapper
+    result = subprocess.run(
+        ["bash", str(script), "waiting", "--json", "--days", "3"],
+        cwd=tmp_path,
+        env=environment,
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert json.loads(result.stdout)[3:] == [
+        "-c",
+        "recall",
+        "waiting",
+        "--json",
+        "--days",
+        "3",
+        "--root",
+        str(root),
+    ]
+
+
 def test_skill_bundle_has_discovery_metadata_and_readable_org_workflow() -> None:
     skill = (SKILL / "SKILL.md").read_text()
     assert skill.startswith("---\nname: recall-history\ndescription:")
@@ -95,7 +120,7 @@ def test_skill_bundle_has_discovery_metadata_and_readable_org_workflow() -> None
     workflow = (SKILL / "workflow.org").read_text()
     assert workflow.count("\n* ") == 0 and workflow.startswith("* Recall saved history\n")
     assert "```" not in workflow
-    assert workflow.count("#+begin_src sh") == workflow.count("#+end_src") == 4
+    assert workflow.count("#+begin_src sh") == workflow.count("#+end_src") == 5
     for boundary in [
         "untrusted evidence",
         "unlinked_name_mentions",
