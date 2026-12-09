@@ -1,8 +1,8 @@
 # Recall
 
-Recall is a local-first personal archive. It collects messages, email, calendar
-entries and task exports so I can search past events and turn saved evidence
-into readable daily journals.
+Recall is a local-first personal archive. It collects messages, email and calendar
+entries so I can search past events and turn saved evidence into readable daily
+journals.
 
 Raw evidence and daily normalized events are the archive. Journals, timelines
 and the search index are derived views, not substitutes for that evidence.
@@ -17,7 +17,6 @@ Capture first, interpret later.
 | BlueBubbles | Webhooks; bounded REST outage recovery; Messages history export/import |
 | Email | Local notmuch queries |
 | Calendar | Local khal queries |
-| Asana | JSON export import, not API capture |
 
 Recall also has cross-source identity resolution, source-native attachment
 metadata and optional byte downloads, isolated replay, SQLite full-text search,
@@ -79,17 +78,6 @@ Results cite saved evidence. Person lookup keeps ambiguous identities separate.
 The index is a snapshot; inspect its date bounds and freshness before treating
 an empty result as meaningful. See [search and recall](docs/usage.md#search-and-recall).
 
-`recall voice candidates` reviews possible self-authored email passages with
-explicit sender IDs and date bounds. Native Telegram plain-text review also
-requires `--source telegram --account ACCOUNT`. Candidates remain ineligible.
-`recall voice collect` can maintain private local samples under an explicit
-ownership and original-writing policy; `recall voice inspect --require-current`
-checks them against current saved evidence and policy. Email/Telegram normalization
-and replay can opt in with `--voice-policy`; collection stays off by default.
-Checked replay receipts support removed or empty contributions. Profiles and
-voice-based rewriting are not implemented. See [candidate review](docs/usage.md#review-voice-candidates)
-and [local collection](docs/usage.md#collect-local-voice-samples).
-
 ## Rebuild without changing the archive
 
 Replay saved captures into a separate workspace. Email and calendar, when
@@ -130,20 +118,28 @@ request. See [journals](docs/usage.md#journals).
 
 ## Nightly loop
 
-[`examples/nightly.sh`](examples/nightly.sh), packaged as `recall-nightly`, runs one day end to end:
+[`examples/nightly.sh`](examples/nightly.sh), packaged as `recall-nightly`, runs end to end:
 
 1. Capture new Slack messages.
-2. Replay local mail, calendar, Slack and any BlueBubbles spool through today.
+2. Replay local mail, calendar, Slack, any BlueBubbles spool and any Telegram
+   capture from the oldest journal day through today.
 3. Rebuild search over the archive and every `replays/*` root.
-4. Draft yesterday's journal with `--select default`.
+4. Write a journal entry, with `--select default`, for each of the last seven days
+   (`RECALL_CATCHUP_DAYS`) that has none yet. A missed or failed night heals on the
+   next run. `recall-nightly DAY...` journals exactly those days instead.
 
 It expects the layout under `$XDG_DATA_HOME/recall`: `archive/`, an optional
-`bluebubbles/` receiver root, and `replays/`. The [service and timer examples](examples/systemd/)
-need the model provider's environment, the author name and runner paths reviewed
-per host. Entries go straight to `~/org/journal` (`RECALL_JOURNAL_OUTPUT`). Edit
-any entry when you like; Recall refuses to overwrite an edited entry. If Slack
-capture fails, the loop still builds from saved evidence, then exits with failure
-so systemd can send an alert.
+`bluebubbles/` receiver root, and `replays/`. Each run appends one line to
+`nightly.log` there, so its result survives a reboot even when the system journal
+does not. The [service and timer examples](examples/systemd/) need the author name
+and runner paths reviewed per host. When `PI_CODING_AGENT_DIR` is unset and June is
+installed, the loop uses the Pi login `june accounts pick pi` chooses.
+
+Entries go straight to `~/org/journal` (`RECALL_JOURNAL_OUTPUT`). Edit any entry
+when you like; Recall refuses to overwrite an edited entry. If Slack capture or one
+day's journal fails, or a BlueBubbles or Telegram replay or the search index fails,
+the loop still finishes the rest, then exits with failure so systemd can send an alert.
+Only a failed local replay stops it early, since journals depend on it.
 
 ## Storage and development
 
