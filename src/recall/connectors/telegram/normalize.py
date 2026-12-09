@@ -8,7 +8,6 @@ from pathlib import Path
 from typing import Any
 
 from recall.connectors.telegram.capture import parse_date, raw_capture_paths
-from recall.connectors.telegram.export_scope import ExportScope, export_scope
 from recall.entities.enrich import enrich_events_with_people
 from recall.normalize.artifacts import NormalizedArtifact, RemoteLocator
 from recall.normalize.events import NormalizedEvent, RawReference
@@ -67,31 +66,29 @@ def _chat(payload: dict[str, Any]) -> dict[str, Any]:
     return {}
 
 
-def _user_identity_id(user_id: int | str, scope: ExportScope | None = None) -> str:
-    return scope.identity("user", user_id) if scope else f"ident_telegram_user_{user_id}"
+def _user_identity_id(user_id: int | str) -> str:
+    return f"ident_telegram_user_{user_id}"
 
 
-def _chat_identity_id(chat_id: int | str, scope: ExportScope | None = None) -> str:
-    return scope.identity("chat", chat_id) if scope else f"ident_telegram_chat_{chat_id}"
+def _chat_identity_id(chat_id: int | str) -> str:
+    return f"ident_telegram_chat_{chat_id}"
 
 
-def _sender_identity_id(message: dict[str, Any], scope: ExportScope | None = None) -> str | None:
+def _sender_identity_id(message: dict[str, Any]) -> str | None:
     sender = message.get("sender_id") or {}
     sender_type = sender.get("@type")
     if sender_type == "messageSenderUser" and sender.get("user_id") is not None:
-        return _user_identity_id(sender["user_id"], scope)
+        return _user_identity_id(sender["user_id"])
     if sender_type == "messageSenderChat" and sender.get("chat_id") is not None:
-        return _chat_identity_id(sender["chat_id"], scope)
+        return _chat_identity_id(sender["chat_id"])
     return None
 
 
-def _participant_identity_ids(
-    payload: dict[str, Any], message: dict[str, Any], scope: ExportScope | None = None
-) -> list[str]:
+def _participant_identity_ids(payload: dict[str, Any], message: dict[str, Any]) -> list[str]:
     chat = _chat(payload)
     identities: set[str] = set()
     for user_id in chat.get("participant_user_ids") or []:
-        identities.add(_user_identity_id(user_id, scope))
+        identities.add(_user_identity_id(user_id))
 
     chat_type_value = chat.get("type")
     chat_type: dict[str, Any] = chat_type_value if isinstance(chat_type_value, dict) else {}
@@ -99,9 +96,9 @@ def _participant_identity_ids(
         chat_type.get("@type") in {"chatTypePrivate", "chatTypeSecret"}
         and chat_type.get("user_id") is not None
     ):
-        identities.add(_user_identity_id(chat_type["user_id"], scope))
+        identities.add(_user_identity_id(chat_type["user_id"]))
 
-    sender_identity_id = _sender_identity_id(message, scope)
+    sender_identity_id = _sender_identity_id(message)
     if sender_identity_id is not None:
         identities.add(sender_identity_id)
 
@@ -246,31 +243,13 @@ def _message_tags(message: dict[str, Any], tags: list[str]) -> list[str]:
     return result
 
 
-def _artifact_id(
-    account: str, message_id: int | str, file_id: str, *, imported_event_id: str | None = None
-) -> str:
-    if imported_event_id is not None:
-        payload = json.dumps(
-            ["telegram-export-artifact-v1", imported_event_id, file_id],
-            ensure_ascii=True,
-            separators=(",", ":"),
-        ).encode("utf-8")
-    else:
-        payload = f"telegram:{account}:artifact:{message_id}:{file_id}".encode("utf-8")
+def _artifact_id(account: str, message_id: int | str, file_id: str) -> str:
+    payload = f"telegram:{account}:artifact:{message_id}:{file_id}".encode("utf-8")
     return f"artifact_{hashlib.sha256(payload).hexdigest()[:20]}"
 
 
-def _event_id(
-    account: str, chat_id: int | str, message_id: int | str, *, import_id: str | None = None
-) -> str:
-    if import_id is not None:
-        payload = json.dumps(
-            ["telegram-export-v1", account, import_id, str(chat_id), str(message_id)],
-            ensure_ascii=True,
-            separators=(",", ":"),
-        ).encode("utf-8")
-    else:
-        payload = f"telegram:{account}:{chat_id}:{message_id}".encode("utf-8")
+def _event_id(account: str, chat_id: int | str, message_id: int | str) -> str:
+    payload = f"telegram:{account}:{chat_id}:{message_id}".encode("utf-8")
     return f"evt_{hashlib.sha256(payload).hexdigest()[:20]}"
 
 
@@ -421,7 +400,6 @@ def _artifact_records(
     timestamp: str,
     raw_path: str,
     line_number: int,
-    import_id: str | None = None,
 ) -> list[NormalizedArtifact]:
     file_details = _file_details(content)
     if file_details is None:
@@ -457,7 +435,6 @@ def _artifact_records(
                 account,
                 str(message.get("id") or f"line-{line_number}"),
                 file_id,
-                imported_event_id=event_id if import_id is not None else None,
             ),
             source="telegram",
             account=account,
@@ -564,8 +541,6 @@ def normalize_telegram_day(paths: RecallPaths, *, date: str) -> tuple[Path, Path
     artifacts: list[NormalizedArtifact] = []
 
     for row in rows:
-        scope = export_scope(row, f"{updates_path}:{row['_line_number']}")
-        import_id = scope.import_id if scope else None
         payload_value = row.get("payload")
         payload: dict[str, Any] = payload_value if isinstance(payload_value, dict) else {}
         message = _message(payload)
@@ -578,7 +553,7 @@ def normalize_telegram_day(paths: RecallPaths, *, date: str) -> tuple[Path, Path
 
         timestamp = _to_iso(message.get("date"), str(row.get("received_at") or f"{date}T00:00:00Z"))
         account = str(row.get("account") or "personal")
-        event_id = _event_id(account, chat_id, message_id, import_id=import_id)
+        event_id = _event_id(account, chat_id, message_id)
         raw_path = paths.relative_to_root(updates_path)
         text, tags = _extract_text_and_tags(content)
         event_artifacts = _artifact_records(
@@ -589,12 +564,9 @@ def normalize_telegram_day(paths: RecallPaths, *, date: str) -> tuple[Path, Path
             timestamp=timestamp,
             raw_path=raw_path,
             line_number=row["_line_number"],
-            import_id=import_id,
         )
         artifacts.extend(event_artifacts)
         thread = _thread_id(message)
-        if scope and thread is None and message.get("message_thread_id") not in (None, 0, "0"):
-            thread = f"topic:{message['message_thread_id']}"
         events.append(
             NormalizedEvent(
                 event_id=event_id,
@@ -603,11 +575,11 @@ def normalize_telegram_day(paths: RecallPaths, *, date: str) -> tuple[Path, Path
                 timestamp=timestamp,
                 date=date,
                 kind="message",
-                conversation_id=scope.conversation(chat_id) if scope else str(chat_id),
+                conversation_id=str(chat_id),
                 conversation_label=_conversation_label(payload, message),
-                thread_id=(scope.thread(chat_id, thread) if scope else thread),
-                sender_identity_id=_sender_identity_id(message, scope),
-                participant_identity_ids=_participant_identity_ids(payload, message, scope),
+                thread_id=thread,
+                sender_identity_id=_sender_identity_id(message),
+                participant_identity_ids=_participant_identity_ids(payload, message),
                 text=text,
                 source_urls=_source_urls(text),
                 artifact_ids=[artifact.artifact_id for artifact in event_artifacts],

@@ -21,8 +21,8 @@ from recall.storage.jsonl import read_jsonl, write_text_atomic
 from recall.storage.locks import lock_nonblocking
 from recall.storage.paths import RecallPaths
 from recall.storage.references import normalized_citation, raw_reference, resolve_reference
+from recall.synthesize.org import _file_link, _literal
 from recall.synthesize.people import select_people, snapshot_people
-from recall.synthesize.timeline import _file_link, _literal
 
 PROMPT = """* Write a daily journal
 

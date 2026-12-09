@@ -7,7 +7,6 @@ from types import SimpleNamespace
 
 from typer.testing import CliRunner
 
-import recall.cli.artifacts as artifacts_cli
 import recall.connectors.calendar.cli as calendar_cli
 import recall.connectors.email.cli as email_cli
 from recall.cli.main import app
@@ -254,125 +253,6 @@ def test_artifacts_show_reports_download_failure_detail(tmp_path) -> None:
     assert result.exit_code == 0
     assert "download_status=failed" in result.stdout
     assert "last_error=404 Not Found" in result.stdout
-
-
-def test_artifacts_download_reports_missing_normalize_step(tmp_path, monkeypatch) -> None:
-    monkeypatch.setenv("SLACK_USER_TOKEN", "xoxp-test")
-
-    result = runner.invoke(
-        app,
-        ["artifacts", "download", "slack", "--root", str(tmp_path), "--date", "2026-03-31"],
-    )
-
-    assert result.exit_code != 0
-    assert "No slack artifact metadata found for 2026-03-31" in result.output
-
-
-def test_artifacts_download_reports_metadata_only_guidance(tmp_path, monkeypatch) -> None:
-    monkeypatch.setenv("SLACK_USER_TOKEN", "xoxp-test")
-    paths = RecallPaths.from_root(tmp_path)
-    write_artifact_metadata(
-        paths,
-        source="slack",
-        date="2026-03-31",
-        artifacts=[NormalizedArtifact(artifact_id="artifact_1", source="slack", kind="file")],
-    )
-
-    result = runner.invoke(
-        app,
-        ["artifacts", "download", "slack", "--root", str(tmp_path), "--date", "2026-03-31"],
-    )
-
-    assert result.exit_code == 0
-    assert "download_mode=metadata-only" in result.stdout
-    assert "--policy download-source-native" in result.stdout
-
-
-def test_artifacts_download_reports_files_read_hint(tmp_path, monkeypatch) -> None:
-    monkeypatch.setenv("SLACK_USER_TOKEN", "xoxp-test")
-    paths = RecallPaths.from_root(tmp_path)
-    write_artifact_metadata(
-        paths,
-        source="slack",
-        date="2026-03-31",
-        artifacts=[
-            NormalizedArtifact(
-                artifact_id="artifact_1",
-                source="slack",
-                kind="file",
-                download_status="failed",
-                last_error="Redirect response '302 Found' for url 'https://files.slack.com/foo'",
-            )
-        ],
-    )
-
-    def fake_download(*args, **kwargs):
-        del args, kwargs
-        return SimpleNamespace(
-            artifact_path=paths.artifact_metadata_path("slack", "2026-03-31"),
-            artifacts_seen=1,
-            would_download=1,
-            downloaded=0,
-            skipped_policy=0,
-            skipped_existing=0,
-            failed=1,
-        )
-
-    monkeypatch.setattr(artifacts_cli, "download_slack_artifacts", fake_download)
-
-    result = runner.invoke(
-        app,
-        [
-            "artifacts",
-            "download",
-            "slack",
-            "--root",
-            str(tmp_path),
-            "--date",
-            "2026-03-31",
-            "--policy",
-            "download-source-native",
-        ],
-    )
-
-    assert result.exit_code == 0
-    assert "files:read" in result.stdout
-
-
-def test_artifacts_download_bluebubbles_reports_metadata_only_guidance(
-    tmp_path, monkeypatch
-) -> None:
-    monkeypatch.setenv("BLUEBUBBLES_PASSWORD", "secret")
-    config_dir = tmp_path / "config" / "sources"
-    config_dir.mkdir(parents=True, exist_ok=True)
-    (config_dir / "bluebubbles.toml").write_text(
-        (
-            'account = "personal"\n'
-            'server_url = "http://10.1.0.9:1234"\n'
-            'password_env_var = "BLUEBUBBLES_PASSWORD"\n'
-            'artifact_download_policy = "metadata-only"\n'
-        ),
-        encoding="utf-8",
-    )
-    paths = RecallPaths.from_root(tmp_path)
-    write_artifact_metadata(
-        paths,
-        source="bluebubbles",
-        date="2026-03-31",
-        artifacts=[
-            NormalizedArtifact(artifact_id="artifact_1", source="bluebubbles", kind="attachment")
-        ],
-    )
-
-    result = runner.invoke(
-        app,
-        ["artifacts", "download", "bluebubbles", "--root", str(tmp_path), "--date", "2026-03-31"],
-    )
-
-    assert result.exit_code == 0
-    assert "source=bluebubbles" in result.stdout
-    assert "download_mode=metadata-only" in result.stdout
-    assert "--policy download-source-native" in result.stdout
 
 
 def test_normalize_slack_reports_next_steps(tmp_path) -> None:
@@ -717,60 +597,6 @@ def test_normalize_telegram_reports_next_steps(tmp_path) -> None:
     assert "recall entities sync telegram --date 2026-03-31" in result.stdout
 
 
-def test_capture_telegram_tdlib_once_reports_tdlib_transport(tmp_path, monkeypatch) -> None:
-    import recall.connectors.telegram.cli as telegram_cli
-
-    def fake_capture(**kwargs):
-        assert kwargs["tdlib_log_verbosity_level"] is None
-        typer = __import__("typer")
-        typer.echo("mode=tdlib-once")
-        typer.echo("transport=tdlib")
-        typer.echo("captured_updates=1")
-        typer.echo("last_update_id=77")
-
-    monkeypatch.setattr(telegram_cli, "_capture_updates_from_tdlib", fake_capture)
-
-    result = runner.invoke(app, ["capture", "telegram", "tdlib-once", "--root", str(tmp_path)])
-
-    assert result.exit_code == 0
-    assert "mode=tdlib-once" in result.stdout
-    assert "transport=tdlib" in result.stdout
-    assert "captured_updates=1" in result.stdout
-
-
-def test_capture_telegram_tdlib_run_reports_tdlib_transport(tmp_path, monkeypatch) -> None:
-    import recall.connectors.telegram.cli as telegram_cli
-
-    def fake_capture(**kwargs):
-        assert kwargs["tdlib_log_verbosity_level"] == 2
-        typer = __import__("typer")
-        typer.echo("mode=tdlib-run")
-        typer.echo("transport=tdlib")
-        typer.echo("captured_updates=2")
-
-    monkeypatch.setattr(telegram_cli, "_capture_updates_from_tdlib", fake_capture)
-
-    result = runner.invoke(
-        app,
-        [
-            "capture",
-            "telegram",
-            "tdlib-run",
-            "--root",
-            str(tmp_path),
-            "--tdlib-log-verbosity-level",
-            "2",
-            "--max-updates",
-            "2",
-        ],
-    )
-
-    assert result.exit_code == 0
-    assert "mode=tdlib-run" in result.stdout
-    assert "transport=tdlib" in result.stdout
-    assert "captured_updates=2" in result.stdout
-
-
 def test_capture_telegram_tdlib_daemon_uses_stored_cursor(tmp_path, monkeypatch) -> None:
     import recall.connectors.telegram.cli as telegram_cli
     from recall.storage.paths import RecallPaths
@@ -914,55 +740,6 @@ def test_capture_telegram_tdlib_daemon_advances_cursor_between_cycles(
     assert "cycle=2 captured_updates=0 last_update_id=-" in result.stdout
 
 
-def test_artifacts_download_telegram_reports_dry_run(tmp_path, monkeypatch) -> None:
-    import recall.cli.artifacts as artifacts_cli
-
-    paths = RecallPaths.from_root(tmp_path)
-    artifact_path = paths.artifact_metadata_path("telegram", "2026-04-02")
-    artifact_path.parent.mkdir(parents=True, exist_ok=True)
-    artifact_path.write_text("{}\n", encoding="utf-8")
-
-    monkeypatch.setattr(
-        artifacts_cli,
-        "download_telegram_artifacts",
-        lambda *args, **kwargs: SimpleNamespace(
-            artifacts_seen=1,
-            would_download=1,
-            downloaded=0,
-            skipped_policy=0,
-            skipped_existing=0,
-            failed=0,
-            artifact_path=artifact_path,
-        ),
-    )
-    monkeypatch.setattr(
-        artifacts_cli,
-        "build_tdlib_auth_settings",
-        lambda *args, **kwargs: (_ for _ in ()).throw(RuntimeError("missing tdlib auth")),
-    )
-
-    result = runner.invoke(
-        app,
-        [
-            "artifacts",
-            "download",
-            "telegram",
-            "--root",
-            str(tmp_path),
-            "--date",
-            "2026-04-02",
-            "--policy",
-            "download-source-native",
-            "--dry-run",
-        ],
-    )
-
-    assert result.exit_code == 0
-    assert "source=telegram" in result.stdout
-    assert "would_download=1" in result.stdout
-    assert "next_step=run without --dry-run to fetch Telegram media bytes" in result.stdout
-
-
 def test_entities_sync_telegram_persists_identity_rows(tmp_path) -> None:
     paths = _copy_telegram_fixture_capture(tmp_path)
 
@@ -1039,21 +816,6 @@ def test_entities_match_applies_cross_source_resolution(tmp_path) -> None:
         ).fetchone()
 
     assert identity == ("person_telegram_user_42",)
-
-
-def test_import_telegram_export_bundle_reports_dates(tmp_path) -> None:
-    export_root = tmp_path / "telegram-export"
-    shutil.copytree(Path(__file__).parent / "fixtures" / "telegram_export", export_root)
-
-    result = runner.invoke(
-        app,
-        ["import", "telegram-export", str(export_root), "--root", str(tmp_path)],
-    )
-
-    assert result.exit_code == 0
-    assert "mode=import" in result.stdout
-    assert "messages_imported=2" in result.stdout
-    assert "dates_written=2026-04-02" in result.stdout
 
 
 def test_state_show_slack_reports_empty_state(tmp_path) -> None:

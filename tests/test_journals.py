@@ -159,7 +159,7 @@ def test_quote_untrusted_source_names_in_coverage(tmp_path: Path) -> None:
     assert not any(line.startswith("#+begin_src") for line in result.read_text().splitlines())
 
 
-def test_cli_roundtrip_and_missing_evidence(tmp_path: Path) -> None:
+def test_cli_prepare_and_missing_evidence(tmp_path: Path) -> None:
     paths = workspace(tmp_path)
     cli = CliRunner()
     prepared = cli.invoke(
@@ -178,25 +178,7 @@ def test_cli_roundtrip_and_missing_evidence(tmp_path: Path) -> None:
         ],
     )
     assert prepared.exit_code == 0, prepared.output
-    packet = Path(prepared.output.strip())
-    draft = tmp_path / "draft.org"
-    draft.write_text("** Day\nI prepared the update.[fn:evt_mail]\n")
-    args = [
-        "journal",
-        "save",
-        "--packet",
-        str(packet),
-        "--draft",
-        str(draft),
-        "--model",
-        "test",
-        "--root",
-        str(paths.root),
-    ]
-    saved = cli.invoke(app, args)
-    assert saved.exit_code == 0, saved.output
-    assert Path(saved.output.strip()).is_file()
-    assert cli.invoke(app, args + ["--options", "[]"]).exit_code == 1
+    assert Path(prepared.output.strip()).is_dir()
     assert (
         cli.invoke(
             app,

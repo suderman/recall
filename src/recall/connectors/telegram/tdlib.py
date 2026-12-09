@@ -246,78 +246,6 @@ class TdlibTelegramClient(TelegramCaptureClient):
 
         return updates
 
-    def download_file(
-        self, file_id: int, *, timeout_seconds: float = 120.0
-    ) -> dict[str, Any] | None:
-        self._ensure_ready()
-        file_info = self._request(
-            {"@type": "getFile", "file_id": int(file_id)}, timeout_seconds=5.0
-        )
-        if file_info is not None and self._file_is_ready(file_info):
-            return file_info
-
-        extra = f"download-{file_id}-{uuid4().hex}"
-        self._transport.send(
-            {
-                "@type": "downloadFile",
-                "file_id": int(file_id),
-                "priority": 16,
-                "offset": 0,
-                "limit": 0,
-                "synchronous": True,
-                "@extra": extra,
-            }
-        )
-        deadline = time.monotonic() + timeout_seconds
-        while time.monotonic() < deadline:
-            event = self._receive(min(self._receive_timeout_seconds, deadline - time.monotonic()))
-            if event is None:
-                continue
-            event_type = str(event.get("@type") or "")
-            if event_type == "updateFile":
-                file = event.get("file")
-                if isinstance(file, dict) and int(file.get("id") or 0) == int(file_id):
-                    if self._file_is_ready(file):
-                        return file
-                continue
-            if event.get("@extra") == extra:
-                if event_type == "error":
-                    raise RuntimeError(f"TDLib downloadFile failed for file_id={file_id}: {event}")
-                if self._file_is_ready(event):
-                    return event
-                local = event.get("local")
-                if isinstance(local, dict) and local.get("path"):
-                    return event
-                continue
-
-        raise RuntimeError(f"Timed out waiting for TDLib file download: file_id={file_id}")
-
-    def download_remote_file(
-        self,
-        remote_id: str,
-        *,
-        kind: str,
-        timeout_seconds: float = 120.0,
-    ) -> dict[str, Any] | None:
-        self._ensure_ready()
-        queries = [
-            {"@type": "getRemoteFile", "remote_file_id": remote_id},
-            {
-                "@type": "getRemoteFile",
-                "remote_file_id": remote_id,
-                "file_type": self._input_file_type(kind),
-            },
-        ]
-        for query in queries:
-            file = self._request(query, timeout_seconds=5.0)
-            if file is None or str(file.get("@type") or "") == "error":
-                continue
-            file_id = file.get("id")
-            if file_id is None:
-                continue
-            return self.download_file(int(file_id), timeout_seconds=timeout_seconds)
-        return None
-
     def _request(self, query: dict[str, Any], *, timeout_seconds: float) -> dict[str, Any] | None:
         extra = f"request-{uuid4().hex}"
         payload = dict(query)
@@ -454,36 +382,6 @@ class TdlibTelegramClient(TelegramCaptureClient):
         if not value:
             raise RuntimeError("TDLib authentication input cannot be empty")
         return value
-
-    def _file_is_ready(self, file: dict[str, Any]) -> bool:
-        local = file.get("local")
-        if not isinstance(local, dict):
-            return False
-        path = str(local.get("path") or "").strip()
-        if not path:
-            return False
-        if local.get("is_downloading_completed") is False:
-            return False
-        return True
-
-    def _input_file_type(self, kind: str) -> dict[str, Any]:
-        if kind == "photo":
-            return {"@type": "fileTypePhoto"}
-        if kind == "document":
-            return {"@type": "fileTypeDocument"}
-        if kind == "video":
-            return {"@type": "fileTypeVideo"}
-        if kind == "animation":
-            return {"@type": "fileTypeAnimation"}
-        if kind == "audio":
-            return {"@type": "fileTypeAudio"}
-        if kind == "voice_note":
-            return {"@type": "fileTypeVoiceNote"}
-        if kind == "video_note":
-            return {"@type": "fileTypeVideoNote"}
-        if kind == "sticker":
-            return {"@type": "fileTypeSticker"}
-        return {"@type": "fileTypeUnknown"}
 
     def _get_chat(self, chat_id: int) -> dict[str, Any] | None:
         if chat_id in self._chat_cache:

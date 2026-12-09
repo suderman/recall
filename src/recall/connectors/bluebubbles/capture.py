@@ -27,10 +27,6 @@ def current_timestamp() -> str:
     return datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
 
 
-def local_today() -> str:
-    return datetime.now().astimezone().date().isoformat()
-
-
 def _normalize_cursor_timestamp(timestamp: str) -> str:
     normalized = timestamp.replace("Z", "+00:00")
     return (

@@ -98,36 +98,6 @@ def test_lookup_failure_keeps_message_and_unrelated_updates(tmp_path, monkeypatc
     assert not transport.executed
 
 
-@pytest.mark.parametrize("operation", ["lookup", "download"])
-def test_file_requests_keep_all_interleaved_updates(tmp_path, operation):
-    ready_file = {
-        "@type": "file",
-        "id": 7,
-        "local": {"path": str(tmp_path / "photo.jpg"), "is_downloading_completed": True},
-    }
-    file_update = {"@type": "updateFile", "file": ready_file}
-    transport = FakeTdlibTransport(
-        [message(1), file_update, {"@type": "updateChatTitle", "chat_id": 1001, "title": "Title"}],
-        request_responses={
-            ("getFile", 0): ready_file if operation == "lookup" else {"@type": "file", "id": 7},
-            ("downloadFile", 0): ready_file,
-            ("getChat", 1001): {"@type": "chat", "id": 1001, "title": "Ariel"},
-            ("getUser", 42): {"@type": "user", "id": 42, "first_name": "Ariel"},
-        },
-    )
-    client = TdlibTelegramClient(
-        transport=transport, settings=_tdlib_settings(tmp_path), receive_timeout_seconds=0.01
-    )
-    client._ready = True
-    result = client.download_file(7, timeout_seconds=1)
-    assert result is not None and result["local"]["is_downloading_completed"]
-    updates = client.get_updates(after_update_id=20)
-    assert [u.update_type for u in updates] == ["updateNewMessage", "updateFile", "updateChatTitle"]
-    assert [u.update_id for u in updates] == [21, 22, 23]
-    assert updates[0].payload["message"] == message(1)["message"]
-    assert updates[1].payload == file_update
-
-
 def test_channel_sender_keeps_chat_label_without_inventing_user(tmp_path):
     update = message(1)
     update["message"]["sender_id"] = {"@type": "messageSenderChat", "chat_id": 1001}
@@ -151,32 +121,3 @@ def test_channel_sender_keeps_chat_label_without_inventing_user(tmp_path):
     assert "users" not in updates[0].payload
     assert [q["@type"] for q in transport.sent] == ["getChat"]
     assert not transport.executed
-
-
-def test_download_error_keeps_interleaved_updates(tmp_path):
-    transport = FakeTdlibTransport(
-        [],
-        request_responses={
-            ("getFile", 0): {"@type": "file", "id": 7},
-            ("downloadFile", 0): {"@type": "error", "code": 400, "message": "Download failed"},
-            ("getChat", 1001): {"@type": "chat", "id": 1001},
-            ("getUser", 42): {"@type": "user", "id": 42},
-        },
-    )
-    send = transport.send
-
-    def interleave(query):
-        if query["@type"] == "downloadFile":
-            transport.responses.append(message(1))
-        send(query)
-
-    transport.send = interleave
-    client = TdlibTelegramClient(
-        transport=transport, settings=_tdlib_settings(tmp_path), receive_timeout_seconds=0.01
-    )
-    client._ready = True
-    with pytest.raises(RuntimeError, match="Download failed"):
-        client.download_file(7, timeout_seconds=1)
-    updates = client.get_updates(after_update_id=30)
-    assert len(updates) == 1 and updates[0].update_id == 31
-    assert updates[0].payload["message"] == message(1)["message"]

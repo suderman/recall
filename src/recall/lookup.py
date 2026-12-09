@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Any
 
 from recall.search import _owned, _read_only, render_results, search
-from recall.synthesize.timeline import _literal
+from recall.synthesize.org import _literal
 
 
 def _words(text: str) -> set[str]:

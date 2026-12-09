@@ -20,7 +20,6 @@ class TelegramSourceConfig:
     tdlib_state_dir: str = "data/state/telegram/tdlib"
     tdlib_library_path: str | None = None
     tdlib_log_verbosity_level: int = 0
-    artifact_download_policy: str = "metadata-only"
 
 
 def resolve_tdlib_state_dir(paths: RecallPaths, state_dir: str) -> Path:
@@ -65,5 +64,4 @@ def load_telegram_config(paths: RecallPaths) -> TelegramSourceConfig:
             )
         ),
         tdlib_log_verbosity_level=int(data.get("tdlib_log_verbosity_level", 0)),
-        artifact_download_policy=str(data.get("artifact_download_policy", "metadata-only")),
     )

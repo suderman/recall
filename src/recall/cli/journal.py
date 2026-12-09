@@ -1,9 +1,6 @@
 from __future__ import annotations
 
-import fcntl
 import json
-import os
-import stat
 import subprocess
 from pathlib import Path
 from zoneinfo import ZoneInfoNotFoundError
@@ -17,77 +14,13 @@ from recall.synthesize.generate import (
     DEFAULT_MODEL,
     _read_revision,
     build_journals,
-    publish_journal,
 )
 from recall.synthesize.journal import (
     DEFAULT_MAX_INPUT_BYTES,
-    _load_packet,
-    _write_once,
     inspect_packet,
-    model_input,
     prepare_journal,
-    save_journal,
 )
-from recall.synthesize.selection import RULE, default_selection
-
-
-def _private_view_path(path: Path, *, directory: bool = False) -> None:
-    info = path.lstat()
-    kind_matches = stat.S_ISDIR(info.st_mode) if directory else stat.S_ISREG(info.st_mode)
-    if not kind_matches or info.st_uid != os.getuid() or info.st_mode & 0o077:
-        raise ValueError("Model input exports require owner-only regular files and directories")
-
-
-def input_view(
-    packet: Path = typer.Option(..., "--packet"),
-    event: list[str] | None = typer.Option(None, "--event", help="Explicit event ID; repeat."),
-    select: str | None = typer.Option(
-        None, "--select", help=f"Named selection rule instead of --event: default ({RULE})."
-    ),
-    max_bytes: int = typer.Option(DEFAULT_MAX_INPUT_BYTES, "--max-bytes", min=1),
-    output: Path | None = typer.Option(
-        None, "--output", help="Private JSON export; never overwrite edits."
-    ),
-) -> None:
-    """Preview a bounded input as counts/hashes; export only on explicit request. No model call."""
-    try:
-        selection = None
-        if select is not None:
-            if event:
-                raise ValueError("Choose either --event or --select")
-            if select != "default":
-                raise ValueError("Unknown selection rule; use --select default")
-            event, omitted = default_selection(packet, max_bytes=max_bytes)
-            selection = {"rule": RULE, "omitted": omitted}
-        content, summary = model_input(packet, event_ids=event, max_bytes=max_bytes)
-        if selection is not None:
-            summary["selection"] = selection
-        if output is not None:
-            target = output.expanduser().absolute()
-            target = target.parent.resolve() / target.name
-            metadata, _ = _load_packet(packet)
-            roots = [Path(metadata["normalized_path"]).parents[3]]
-            roots += [Path(row["root"]) for row in metadata.get("normalized_inputs", [])]
-            if "people_root" in metadata:
-                roots.append(Path(metadata["people_root"]))
-            if any(
-                target.is_relative_to(resolve_reference(root).resolve() / "data") for root in roots
-            ):
-                raise ValueError("Export must be outside packet and evidence data directories")
-            target.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-            _private_view_path(target.parent, directory=True)
-            lock_path = target.parent / ".journal-input-view.lock"
-            descriptor = os.open(lock_path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
-            with os.fdopen(descriptor, "a") as lock:
-                _private_view_path(lock_path)
-                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                if target.exists() or target.is_symlink():
-                    _private_view_path(target)
-                _write_once(target, content)
-            summary["output"] = str(target)
-        typer.echo(json.dumps(summary, ensure_ascii=True, sort_keys=True))
-    except (OSError, ValueError, KeyError, TypeError) as exc:
-        raise typer.BadParameter(str(exc)) from exc
+from recall.synthesize.selection import RULE
 
 
 def build(
@@ -102,9 +35,6 @@ def build(
     include_root: list[Path] | None = typer.Option(None, "--include-root"),
     people_root: Path | None = typer.Option(
         None, "--people-root", help="Read Recall identities and author naming preferences."
-    ),
-    input_view: Path | None = typer.Option(
-        None, "--input-view", help="Opt in to one explicit exported view; one day only."
     ),
     select: str | None = typer.Option(
         None, "--select", help=f"Apply a named selection rule to each day: default ({RULE})."
@@ -138,7 +68,6 @@ def build(
             regenerate=regenerate,
             include_roots=[RecallPaths.from_root(path) for path in include_root or []],
             people_root=RecallPaths.from_root(people_root) if people_root is not None else None,
-            input_view=input_view,
             select=select,
             max_input_bytes=max_input_bytes,
             node_executable=node_executable,
@@ -150,27 +79,6 @@ def build(
     for row in rows:
         typer.echo(f"{row['date']} {row['status']} {row['path']}")
         typer.echo(f"Revision: {row['revision']}")
-
-
-def publish(
-    revision: Path = typer.Option(..., "--revision", exists=True, dir_okay=False),
-    output: Path = typer.Option(Path("~/org/journal"), "--output"),
-    draft: Path | None = typer.Option(None, "--draft", exists=True, dir_okay=False),
-    root: Path | None = typer.Option(None, "--root"),
-) -> None:
-    """Publish a checked revision or separately corrected body. Does not call a model."""
-    try:
-        result = publish_journal(
-            RecallPaths.from_root(resolve_root(root)),
-            revision=revision,
-            output=output,
-            draft=draft.read_text(encoding="utf-8") if draft is not None else None,
-        )
-    except (ValueError, OSError, ZoneInfoNotFoundError) as exc:
-        typer.echo(str(exc), err=True)
-        raise typer.Exit(1) from exc
-    typer.echo(f"{result['date']} {result['status']} {result['path']}")
-    typer.echo(f"Revision: {result['revision']}")
 
 
 def inspect(
@@ -220,31 +128,6 @@ def prepare(
             timezone_name=timezone_name,
             include_roots=[RecallPaths.from_root(path) for path in include_root or []],
             people_root=RecallPaths.from_root(people_root) if people_root is not None else None,
-        )
-    except (ValueError, OSError, ZoneInfoNotFoundError) as exc:
-        typer.echo(str(exc), err=True)
-        raise typer.Exit(1) from exc
-    typer.echo(result)
-
-
-def save(
-    packet: Path = typer.Option(..., "--packet", file_okay=False),
-    draft: Path = typer.Option(..., "--draft", exists=True, dir_okay=False),
-    model: str = typer.Option(..., "--model"),
-    options: str = typer.Option("{}", "--options", help="Generation options as a JSON object."),
-    root: Path | None = typer.Option(None, "--root"),
-) -> None:
-    """Save an externally drafted journal as a cited revision. No existing view is replaced."""
-    try:
-        generation_options = json.loads(options)
-        if not isinstance(generation_options, dict):
-            raise ValueError("Generation options must be a JSON object")
-        result = save_journal(
-            RecallPaths.from_root(resolve_root(root)),
-            packet_dir=packet,
-            body=draft.read_text(encoding="utf-8"),
-            model=model,
-            generation_options=generation_options,
         )
     except (ValueError, OSError, ZoneInfoNotFoundError) as exc:
         typer.echo(str(exc), err=True)

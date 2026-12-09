@@ -6,9 +6,6 @@ import typer
 
 from recall import __version__
 from recall.cli.artifacts import (
-    download_bluebubbles_artifact_bytes,
-    download_slack_artifact_bytes,
-    download_telegram_artifact_bytes,
     show_artifacts,
     verify_artifacts,
 )
@@ -23,11 +20,8 @@ from recall.cli.entities import (
 )
 from recall.cli.events import show_events, show_overlaps
 from recall.cli.journal import build as build_journals
-from recall.cli.journal import input_view as preview_journal_input
 from recall.cli.journal import inspect as inspect_journal
 from recall.cli.journal import prepare as prepare_journal
-from recall.cli.journal import publish as publish_journal
-from recall.cli.journal import save as save_journal
 from recall.cli.lookup import person as recall_person
 from recall.cli.lookup import project as recall_project
 from recall.cli.rebuild import rebuild
@@ -40,7 +34,6 @@ from recall.cli.search import (
 from recall.cli.search import (
     status as search_status,
 )
-from recall.cli.timeline import build_timeline
 from recall.cli.waiting import waiting_command
 from recall.config import resolve_root
 from recall.connectors.bluebubbles.cli import (
@@ -62,11 +55,8 @@ from recall.connectors.slack.cli import (
     sync_slack_entities,
 )
 from recall.connectors.telegram.cli import (
-    capture_telegram_tdlib_once,
     drain_telegram_pending,
-    import_telegram_export_bundle,
     normalize_telegram,
-    run_telegram_tdlib_capture,
     run_telegram_tdlib_daemon,
     show_telegram_state,
     sync_telegram_entities,
@@ -79,11 +69,9 @@ capture_app = typer.Typer(help="Capture raw evidence from source systems.")
 backfill_app = typer.Typer(help="Capture bounded historical evidence into separate workspaces.")
 normalize_app = typer.Typer(help="Normalize captured evidence into daily events.")
 events_app = typer.Typer(help="Inspect normalized events.")
-timeline_app = typer.Typer(help="Build deterministic Org evidence timelines.")
 journal_app = typer.Typer(help="Generate readable journals and preserve cited revisions.")
 search_app = typer.Typer(help="Search history and inspect person/project evidence.")
 artifacts_app = typer.Typer(help="Inspect normalized artifact metadata.")
-artifacts_download_app = typer.Typer(help="Download source-native artifact bytes.")
 entities_app = typer.Typer(help="Manage identity and entity storage.")
 entities_sync_app = typer.Typer(help="Sync source identities into SQLite.")
 entities_show_app = typer.Typer(help="Show people, identities, and resolutions.")
@@ -99,7 +87,6 @@ app.add_typer(backfill_app, name="backfill")
 backfill_app.command("slack")(backfill_slack)
 app.add_typer(normalize_app, name="normalize")
 app.add_typer(events_app, name="events")
-app.add_typer(timeline_app, name="timeline")
 app.add_typer(journal_app, name="journal")
 app.add_typer(search_app, name="search")
 app.command("waiting")(waiting_command)
@@ -111,7 +98,6 @@ app.add_typer(export_app, name="export")
 entities_app.add_typer(entities_sync_app, name="sync")
 entities_app.add_typer(entities_show_app, name="show")
 state_app.add_typer(state_show_app, name="show")
-artifacts_app.add_typer(artifacts_download_app, name="download")
 capture_app.add_typer(bluebubbles_capture_app, name="bluebubbles")
 capture_app.add_typer(telegram_capture_app, name="telegram")
 
@@ -205,21 +191,15 @@ bluebubbles_capture_app.command("serve")(serve_bluebubbles)
 bluebubbles_capture_app.command("recover")(recover_bluebubbles)
 telegram_capture_app.command("drain")(drain_telegram_pending)
 telegram_capture_app.command("tdlib-daemon")(run_telegram_tdlib_daemon)
-telegram_capture_app.command("tdlib-once")(capture_telegram_tdlib_once)
-telegram_capture_app.command("tdlib-run")(run_telegram_tdlib_capture)
 normalize_app.command("slack")(normalize_slack)
 normalize_app.command("bluebubbles")(normalize_bluebubbles)
 normalize_app.command("telegram")(normalize_telegram)
 normalize_app.command("email")(normalize_email)
 normalize_app.command("calendar")(normalize_calendar)
 app.command("rebuild")(rebuild)
-timeline_app.command("build")(build_timeline)
 journal_app.command("build")(build_journals)
 journal_app.command("prepare")(prepare_journal)
 journal_app.command("inspect")(inspect_journal)
-journal_app.command("input-view")(preview_journal_input)
-journal_app.command("save")(save_journal)
-journal_app.command("publish")(publish_journal)
 search_app.command("index")(build_search_index)
 search_app.command("query")(search_history)
 search_app.command("status")(search_status)
@@ -229,9 +209,6 @@ events_app.command("show")(show_events)
 events_app.command("overlaps")(show_overlaps)
 artifacts_app.command("show")(show_artifacts)
 artifacts_app.command("verify")(verify_artifacts)
-artifacts_download_app.command("slack")(download_slack_artifact_bytes)
-artifacts_download_app.command("bluebubbles")(download_bluebubbles_artifact_bytes)
-artifacts_download_app.command("telegram")(download_telegram_artifact_bytes)
 entities_sync_app.command("slack")(sync_slack_entities)
 entities_sync_app.command("bluebubbles")(sync_bluebubbles_entities)
 entities_sync_app.command("telegram")(sync_telegram_entities)
@@ -246,7 +223,6 @@ state_show_app.command("slack")(show_slack_state)
 state_show_app.command("bluebubbles")(show_bluebubbles_state)
 state_show_app.command("telegram")(show_telegram_state)
 import_app.command("bluebubbles-export")(import_bluebubbles_export_bundle)
-import_app.command("telegram-export")(import_telegram_export_bundle)
 export_app.command("bluebubbles-history")(export_bluebubbles_history_bundle)
 
 

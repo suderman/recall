@@ -9,4 +9,3 @@ tdlib_state_dir = "data/state/telegram/tdlib"
 # optional explicit override if autodetection or env-based resolution does not work
 # tdlib_library_path = "/absolute/path/to/libtdjson.so"
 tdlib_log_verbosity_level = 0
-artifact_download_policy = "metadata-only"

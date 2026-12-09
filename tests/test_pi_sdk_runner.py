@@ -199,7 +199,7 @@ def test_sdk_invalid_paths_never_fall_back(tmp_path):
         generate._sdk_policy(Path("node"), Path("sdk.mjs"))
 
 
-def test_sdk_cache_policy_and_reviewed_publication(sdk, tmp_path):
+def test_sdk_cache_policy(sdk, tmp_path):
     node, module, _, observed = sdk
     paths = workspace(tmp_path / "recall")
     output = tmp_path / "previews"
@@ -218,12 +218,7 @@ def test_sdk_cache_policy_and_reviewed_publication(sdk, tmp_path):
     record, _ = generate._read_revision(Path(first["revision"]))
     assert record["generation_options"]["runner_policy"] == generate._sdk_policy(node, module)
     assert generate.build_journals(paths, **kwargs)[0]["status"] == "cached"
-    reviewed = generate.publish_journal(
-        paths, revision=Path(first["revision"]), output=output, draft="Reviewed.[fn:evt_mail]"
-    )
-    assert generate.build_journals(paths, **kwargs)[0]["status"] == "cached"
     assert len(json.loads(observed.read_bytes())) == 1
-    assert Path(reviewed["revision"]).exists()
     module.write_text(module.read_text() + "\n// A new SDK identity.\n")
     assert generate.build_journals(paths, **kwargs)[0]["status"] == "generated"
     assert len(json.loads(observed.read_bytes())) == 2

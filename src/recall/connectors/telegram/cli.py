@@ -15,7 +15,6 @@ from recall.connectors.telegram.drain import PendingTelegramClient
 from recall.connectors.telegram.entities import (
     sync_telegram_entities as sync_telegram_entities_for_date,
 )
-from recall.connectors.telegram.importer import import_telegram_export
 from recall.connectors.telegram.normalize import normalize_telegram_day
 from recall.connectors.telegram.tdlib import (
     TdlibJsonTransport,
@@ -42,57 +41,6 @@ def _paths_for(root: Path | None) -> RecallPaths:
     return RecallPaths.from_root(resolve_root(root))
 
 
-def _capture_updates_from_tdlib(
-    *,
-    account: str,
-    root: Path | None,
-    after_update_id: int | None,
-    limit: int | None,
-    mode: str,
-    tdlib_log_verbosity_level: int | None,
-):
-    paths = _paths_for(root)
-    paths.ensure_directories()
-    config = load_telegram_config(paths)
-    after_update_id = _resolve_after_update_id(
-        paths, account=account, after_update_id=after_update_id
-    )
-    settings = build_tdlib_auth_settings(paths, config, account=account)
-    if tdlib_log_verbosity_level is not None:
-        settings = replace(settings, log_verbosity_level=tdlib_log_verbosity_level)
-    transport = TdlibJsonTransport(
-        library_path=settings.library_path,
-        log_verbosity_level=settings.log_verbosity_level,
-    )
-    client = TdlibTelegramClient(transport=transport, settings=settings)
-    try:
-        result = capture_telegram_updates(
-            paths,
-            client=client,
-            account=account,
-            after_update_id=after_update_id,
-            limit=limit,
-            capture_mode=mode,
-        )
-    finally:
-        client.close()
-
-    typer.echo(f"mode={mode}")
-    typer.echo(f"account={account}")
-    typer.echo("transport=tdlib")
-    typer.echo(f"after_update_id={after_update_id if after_update_id is not None else '-'}")
-    typer.echo(f"captured_updates={result.captured_updates}")
-    typer.echo("dates_written=" + (",".join(result.dates_written) if result.dates_written else "-"))
-    typer.echo(
-        f"last_update_id={result.last_update_id if result.last_update_id is not None else '-'}"
-    )
-    if result.cursor is not None:
-        typer.echo(f"cursor_key={result.cursor.cursor_key}")
-        typer.echo(f"cursor_value={result.cursor.cursor_value}")
-    typer.echo("next_step=run 'recall normalize telegram --date YYYY-MM-DD'")
-    return result
-
-
 def _resolve_after_update_id(
     paths: RecallPaths,
     *,
@@ -111,76 +59,6 @@ def _resolve_after_update_id(
     if cursor is None:
         return None
     return int(cursor.cursor_value)
-
-
-def capture_telegram_tdlib_once(
-    account: str | None = typer.Option(None, "--account", help="Telegram account label to record."),
-    after_update_id: int | None = typer.Option(
-        None,
-        "--after-update-id",
-        help="Only capture updates newer than this id.",
-    ),
-    tdlib_log_verbosity_level: int | None = _tdlib_log_verbosity_option(),
-    root: Path | None = typer.Option(
-        None,
-        "--root",
-        file_okay=False,
-        dir_okay=True,
-        resolve_path=True,
-        help="Workspace root to use.",
-    ),
-) -> None:
-    """Capture one Telegram update directly from TDLib."""
-
-    paths = _paths_for(root)
-    config = load_telegram_config(paths)
-    resolved_account = account or config.account
-    _capture_updates_from_tdlib(
-        account=resolved_account,
-        root=root,
-        after_update_id=after_update_id,
-        limit=1,
-        mode="tdlib-once",
-        tdlib_log_verbosity_level=tdlib_log_verbosity_level,
-    )
-
-
-def run_telegram_tdlib_capture(
-    account: str | None = typer.Option(None, "--account", help="Telegram account label to record."),
-    after_update_id: int | None = typer.Option(
-        None,
-        "--after-update-id",
-        help="Only capture updates newer than this id.",
-    ),
-    max_updates: int | None = typer.Option(
-        None,
-        "--max-updates",
-        min=1,
-        help="Stop after capturing this many updates.",
-    ),
-    tdlib_log_verbosity_level: int | None = _tdlib_log_verbosity_option(),
-    root: Path | None = typer.Option(
-        None,
-        "--root",
-        file_okay=False,
-        dir_okay=True,
-        resolve_path=True,
-        help="Workspace root to use.",
-    ),
-) -> None:
-    """Capture a batch of Telegram updates directly from TDLib."""
-
-    paths = _paths_for(root)
-    config = load_telegram_config(paths)
-    resolved_account = account or config.account
-    _capture_updates_from_tdlib(
-        account=resolved_account,
-        root=root,
-        after_update_id=after_update_id,
-        limit=max_updates,
-        mode="tdlib-run",
-        tdlib_log_verbosity_level=tdlib_log_verbosity_level,
-    )
 
 
 def run_telegram_tdlib_daemon(
@@ -408,36 +286,3 @@ def show_telegram_state(
         typer.echo(f"cursor_key={cursor.cursor_key}")
         typer.echo(f"cursor_value={cursor.cursor_value}")
         typer.echo(f"updated_at={cursor.updated_at}")
-
-
-def import_telegram_export_bundle(
-    export_path: Path = typer.Argument(..., exists=True, resolve_path=True),
-    account: str | None = typer.Option(None, "--account", help="Telegram account label to record."),
-    root: Path | None = typer.Option(
-        None,
-        "--root",
-        file_okay=False,
-        dir_okay=True,
-        resolve_path=True,
-        help="Workspace root to use.",
-    ),
-) -> None:
-    """Import a Telegram Desktop JSON export bundle into raw storage."""
-
-    paths = _paths_for(root)
-    paths.ensure_directories()
-    config = load_telegram_config(paths)
-    result = import_telegram_export(
-        paths,
-        export_path=export_path,
-        account=account or config.account,
-    )
-    typer.echo("mode=import")
-    typer.echo(f"import_id={result.import_id}")
-    typer.echo(f"import_dir={result.import_dir}")
-    typer.echo(f"messages_imported={result.messages_imported}")
-    typer.echo(f"messages_skipped={result.messages_skipped}")
-    if result.messages_skipped:
-        typer.echo("coverage=partial; inspect retained result.json for skipped records")
-    typer.echo("dates_written=" + (",".join(result.dates_written) if result.dates_written else "-"))
-    typer.echo("next_step=run 'recall normalize telegram --date YYYY-MM-DD' for each imported date")

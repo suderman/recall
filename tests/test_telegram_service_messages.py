@@ -9,7 +9,6 @@ import pytest
 from recall.connectors.telegram.normalize import _extract_text_and_tags, normalize_telegram_day
 from recall.search import render_results
 from recall.storage.paths import RecallPaths
-from recall.synthesize.timeline import render_day
 
 CASES = json.loads(
     (Path(__file__).parent / "fixtures/telegram/service_contents.json").read_text(encoding="utf-8")
@@ -181,7 +180,6 @@ def test_service_source_text_is_quoted_in_org_views(tmp_path, content_type):
         expected = "Telegram call; discard reason: " + untrusted
     paths, event, _ = _normalize_content(tmp_path, content)
     assert event["text"] == expected
-    timeline = render_day(paths, DAY, "UTC", [])
     search = render_results(
         [
             {
@@ -197,7 +195,7 @@ def test_service_source_text_is_quoted_in_org_views(tmp_path, content_type):
         ],
         org=True,
     )
-    for rendered in [timeline, search]:
+    for rendered in [search]:
         assert "🙋🏽‍♀️" in rendered
         assert "\n: * Forged heading\n" in rendered
         assert "\n: #+begin_src emacs-lisp\n" in rendered

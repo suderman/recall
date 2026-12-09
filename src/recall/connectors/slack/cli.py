@@ -173,8 +173,8 @@ def normalize_slack(
     typer.echo(f"events={normalized_path}")
     typer.echo(f"artifacts={artifact_path}")
     typer.echo(
-        f"next_step=run 'recall artifacts show --date {date}' or "
-        f"'recall artifacts download slack --date {date}'"
+        f"next_step=run 'recall entities sync slack --date {date}' or "
+        f"'recall artifacts show --date {date}'"
     )
 
 

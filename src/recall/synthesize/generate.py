@@ -24,7 +24,6 @@ from recall.synthesize.journal import (
     _sha,
     _validate_model_input,
     _write_once,
-    inspect_packet,
     model_input,
     prepare_journal,
     save_journal,
@@ -340,90 +339,6 @@ def _publish(
     write_jsonl(paths.state / "journal-publications.jsonl", [owned[k] for k in sorted(owned)])
 
 
-def publish_journal(
-    paths: RecallPaths,
-    *,
-    revision: Path,
-    output: Path,
-    draft: str | None = None,
-) -> dict[str, Any]:
-    """Publish a checked revision, optionally saving a separate corrected body first."""
-    revision = revision.expanduser().resolve()
-    record, body = _read_revision(revision)
-    day = record["date"]
-    expected = paths.derived / "journals" / day[:4] / day / revision.parent.name / "journal.org"
-    if revision != expected.resolve():
-        raise ValueError("Select journal.org from this workspace's immutable revisions")
-    packet_dir = Path(record["packet"])
-    packet, _ = _load_packet(packet_dir)
-    target = output.expanduser().resolve() / day[:4] / day[5:7] / f"{day}.org"
-    roots = [paths.root, *[Path(row["root"]) for row in packet.get("normalized_inputs", [])]]
-    roots.append(Path(packet["normalized_path"]).parents[3])
-    roots = [resolve_reference(root) for root in roots]
-    if any(target.resolve().is_relative_to((root / "data").resolve()) for root in roots):
-        raise ValueError("Publication output must be outside Recall data directories")
-    paths.state.mkdir(parents=True, exist_ok=True)
-    with (paths.state / "journal-build.lock").open("a") as lock:
-        lock_nonblocking(lock)
-        manifest = paths.state / "journal-builds.jsonl"
-        publications = paths.state / "journal-publications.jsonl"
-        jobs = {row["path"]: row for row in read_jsonl(manifest)} if manifest.exists() else {}
-        owned = (
-            {row["path"]: row for row in read_jsonl(publications)} if publications.exists() else {}
-        )
-        _check_target(target, owned, jobs)
-        options = dict(record["generation_options"])
-        if draft is not None:
-            options["review"] = {
-                "method": "recall-journal-publish-v1",
-                "original_revision": str(revision),
-                "original_body_sha256": record["body_sha256"],
-            }
-        input_view = (
-            _read_model_input(revision.parent / "model-input.json")
-            if options.get("model_input") is not None
-            else None
-        )
-        selected = save_journal(
-            paths,
-            packet_dir=packet_dir,
-            body=body if draft is None else draft,
-            model=record["model"],
-            generation_options=options,
-            input_view=input_view,
-        )
-        # Recheck the original after validation; an edit must not be silently adopted.
-        if _read_revision(revision) != (record, body):
-            raise ValueError("Journal revision changed during publication")
-        prompt = _prompt(packet_dir, input_view)
-        reusable = (
-            options.get("runner") == SDK_CONTROLS["mode"]
-            and isinstance(options.get("runner_policy"), dict)
-            and options.get("prompt_sha256") == _sha(prompt)
-            and options.get("system_sha256") == _sha(SYSTEM_PROMPT)
-        )
-        job = {
-            "date": day,
-            "path": str(target),
-            "fingerprint": (
-                _fingerprint(
-                    packet_dir,
-                    record["model"],
-                    prompt,
-                    options["runner_policy"],
-                    options.get("model_input"),
-                )
-                if reusable
-                else None
-            ),
-            "packet": str(packet_dir),
-            "model": record["model"],
-            "revision": str(selected),
-        }
-        _publish(paths, target, selected, job, jobs, owned)
-    return {"date": day, "status": "published", "path": str(target), "revision": str(selected)}
-
-
 def build_journals(
     paths: RecallPaths,
     *,
@@ -436,7 +351,6 @@ def build_journals(
     regenerate: bool = False,
     include_roots: list[RecallPaths] | None = None,
     people_root: RecallPaths | None = None,
-    input_view: Path | None = None,
     select: str | None = None,
     max_input_bytes: int = DEFAULT_MAX_INPUT_BYTES,
     node_executable: Path,
@@ -444,18 +358,12 @@ def build_journals(
 ) -> list[dict[str, Any]]:
     """Resume completed days; regenerate explicitly or when evidence/options change."""
     days = date_range(first, last)
-    if select is not None and input_view is not None:
-        raise ValueError("Choose either an input view or a selection rule")
     if select not in {None, "default"}:
         raise ValueError("Unknown selection rule; use default")
     policy = _sdk_policy(node_executable, pi_sdk)
-    if input_view is not None and len(days) != 1:
-        raise ValueError("One selected input view requires exactly one day")
     budget = max_input_bytes
     if type(budget) is not int or budget < 1:
         raise ValueError("Input byte budget must be a positive integer")
-    if input_view is not None:
-        input_view = input_view.expanduser().absolute()
     output = output.expanduser().resolve()
     paths.state.mkdir(parents=True, exist_ok=True)
     manifest = paths.state / "journal-builds.jsonl"
@@ -483,18 +391,7 @@ def build_journals(
             _load_packet(packet_dir)
             view_content = None
             selected_metadata = None
-            if input_view is not None:
-                view_content = _read_model_input(input_view)
-                selected_metadata = _validate_model_input(packet_dir, view_content)
-                current, _ = model_input(
-                    packet_dir, event_ids=selected_metadata["event_ids"], max_bytes=sys.maxsize
-                )
-                if current != view_content:
-                    raise ValueError("Input view instructions differ from the current template")
-                inspection = inspect_packet(packet_dir)
-                if inspection["input_status"] != "unchanged" or inspection["unresolved_citations"]:
-                    raise ValueError("Selected input evidence is not verified current")
-            elif select is not None:
+            if select is not None:
                 selected, omitted = default_selection(
                     packet_dir, max_bytes=budget, measure=partial(_request_bytes, packet_dir)
                 )
@@ -541,8 +438,6 @@ def build_journals(
                     options["model_input"] = selected_metadata
             # Re-render cached bodies too; citation/layout fixes need no new model call.
             try:
-                if input_view is not None and _read_model_input(input_view) != view_content:
-                    raise ValueError("Input view changed during generation")
                 revision = save_journal(
                     paths,
                     packet_dir=packet_dir,

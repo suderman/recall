@@ -21,7 +21,7 @@ from recall.entities.observations import observed_labels as read_identity_labels
 from recall.normalize.time import event_datetime
 from recall.storage.paths import RecallPaths
 from recall.storage.references import normalized_citation, raw_reference, resolve_reference
-from recall.synthesize.timeline import _file_link, _literal
+from recall.synthesize.org import _file_link, _literal
 
 FORMAT = "recall-search-v2"
 OLDER_FORMATS = {"recall-search-v1"}

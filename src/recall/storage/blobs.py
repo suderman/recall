@@ -1,33 +1,8 @@
 from __future__ import annotations
 
 import hashlib
-import os
-from collections.abc import Iterable
 from pathlib import Path
-from tempfile import NamedTemporaryFile
 from typing import Any
-
-
-def replace_blob(path: Path, chunks: Iterable[bytes]) -> tuple[str, int]:
-    """Stage complete bytes beside the destination before replacing it."""
-    path.parent.mkdir(parents=True, exist_ok=True)
-    temporary: Path | None = None
-    checksum = hashlib.sha256()
-    size = 0
-    try:
-        with NamedTemporaryFile(dir=path.parent, prefix=f".{path.name}.", delete=False) as handle:
-            temporary = Path(handle.name)
-            for chunk in chunks:
-                handle.write(chunk)
-                checksum.update(chunk)
-                size += len(chunk)
-            handle.flush()
-            os.fsync(handle.fileno())
-        os.replace(temporary, path)
-    finally:
-        if temporary is not None:
-            temporary.unlink(missing_ok=True)
-    return checksum.hexdigest(), size
 
 
 def cache_error(path: Path, artifact: dict[str, Any]) -> str | None:

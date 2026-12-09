@@ -10,11 +10,8 @@ from typer.testing import CliRunner
 from recall.cli.main import app
 from recall.connectors.bluebubbles.capture import append_bluebubbles_event
 from recall.connectors.bluebubbles.importer import import_bluebubbles_export
-from recall.connectors.telegram.capture import append_telegram_update
-from recall.connectors.telegram.importer import import_telegram_export
-from recall.connectors.telegram.normalize import normalize_telegram_day
 from recall.dedupe import inspect_overlaps
-from recall.storage.jsonl import read_jsonl, write_jsonl
+from recall.storage.jsonl import write_jsonl
 from recall.storage.paths import RecallPaths
 
 runner = CliRunner()
@@ -61,7 +58,6 @@ def test_overlaps_reports_bluebubbles_live_import_observations_without_writes(tm
     assert report["read_only"] is True
     assert report["records_scanned"] == 2
     assert report["message_observations"] == 2
-    assert report["normalization_collisions"] == []
     assert len(report["groups"]) == 1
     group = report["groups"][0]
     assert group["reason"] == "same_source_message_id"
@@ -128,10 +124,9 @@ def telegram_row(**fields) -> dict:
     }
 
 
-def test_overlaps_keeps_telegram_exports_accounts_and_conversations_separate(tmp_path) -> None:
+def test_overlaps_keeps_telegram_accounts_and_conversations_separate(tmp_path) -> None:
     paths = RecallPaths.from_root(tmp_path)
     native = telegram_row()
-    export = telegram_row(capture_mode="import", import_id="bundle-one")
     other_chat = telegram_row()
     other_chat["payload"]["message"]["chat_id"] = 7
     rows = [
@@ -139,33 +134,23 @@ def test_overlaps_keeps_telegram_exports_accounts_and_conversations_separate(tmp
         native,
         telegram_row(account="work"),
         other_chat,
-        export,
-        export,
-        telegram_row(capture_mode="import", import_id="bundle-two"),
-        telegram_row(capture_mode="import"),
         {"account": "personal", "payload": {"@type": "updateUser", "id": 6}},
     ]
     write_jsonl(paths.raw_capture_dir("telegram", "2026-03-31") / "updates.jsonl", rows)
 
     report = inspect_overlaps(paths, sources=["telegram"])
 
-    assert report["records_scanned"] == 9
-    assert report["message_observations"] == 8
+    assert report["records_scanned"] == 5
+    assert report["message_observations"] == 4
     assert report["non_message_records"] == 1
-    assert len(report["groups"]) == 2
-    assert {g["key"]["namespace"] for g in report["groups"]} == {"native", "export:bundle-one"}
-    assert all(len(g["observations"]) == 2 for g in report["groups"])
-    assert all(g["payload_variants"] == 1 for g in report["groups"])
-    assert {g["reason"] for g in report["groups"]} == {
-        "same_source_message_id",
-        "same_import_message_key",
-    }
-    assert report["unidentified_messages"][0]["reason"] == "missing_import_id"
-    assert report["normalization_collisions"] == []
+    assert len(report["groups"]) == 1
+    assert report["groups"][0]["key"]["namespace"] == "native"
+    assert len(report["groups"][0]["observations"]) == 2
+    assert report["groups"][0]["reason"] == "same_source_message_id"
+    assert report["unidentified_messages"] == []
     work = inspect_overlaps(paths, sources=["telegram"], account="work")
     assert work["records_scanned"] == 1 and work["message_observations"] == 1
     assert work["groups"] == [] and work["unidentified_messages"] == []
-    assert work["normalization_collisions"] == []
 
 
 @pytest.mark.parametrize("message_id", [None, 0, "0", True, False, ""])
@@ -178,7 +163,6 @@ def test_overlaps_does_not_infer_missing_message_ids_from_text(tmp_path, message
     report = inspect_overlaps(paths, sources=["telegram"])
 
     assert report["groups"] == []
-    assert report["normalization_collisions"] == []
     assert len(report["unidentified_messages"]) == 2
     assert all(r["reason"] == "missing_source_message_key" for r in report["unidentified_messages"])
 
@@ -245,122 +229,3 @@ def test_overlaps_uses_actual_bluebubbles_imported_guid_and_chat(tmp_path) -> No
     assert group["payload_variants"] == 2
     assert group["observations"][1]["import_id"] == imported.import_id
     assert snapshot(tmp_path) == before
-
-
-def test_overlaps_marks_actual_telegram_synthesized_import_keys_as_candidates(tmp_path) -> None:
-    paths = RecallPaths.from_root(tmp_path / "archive")
-    bundle = tmp_path / "export"
-    bundle.mkdir()
-    # Missing original chat/message IDs produce importer-generated keys.
-    message = {"type": "message", "date": "2026-03-31T21:00:00Z", "text": "same text"}
-    (bundle / "result.json").write_text(
-        json.dumps(
-            {"chats": {"list": [{"name": "No native IDs", "messages": [message, message]}]}}
-        ),
-        encoding="utf-8",
-    )
-    imported = import_telegram_export(paths, export_path=bundle, account="personal")
-    before = snapshot(tmp_path)
-
-    report = inspect_overlaps(paths, sources=["telegram"])
-
-    assert imported.messages_imported == 2
-    assert len(report["groups"]) == 1
-    group = report["groups"][0]
-    assert group["reason"] == "same_import_message_key"
-    assert group["key"]["namespace"] == f"export:{imported.import_id}"
-    assert snapshot(tmp_path) == before
-
-
-def test_overlaps_does_not_warn_after_actual_telegram_import_id_isolation(tmp_path) -> None:
-    paths = RecallPaths.from_root(tmp_path / "archive")
-    native = telegram_row()["payload"]
-    native["message"]["id"] = 1048576
-    native["message"]["date"] = 1774990800
-    append_telegram_update(
-        paths,
-        account="personal",
-        payload=native,
-        update_type="updateNewMessage",
-        capture_mode="stream",
-        received_at="2026-03-31T21:00:00Z",
-    )
-    for number in (1, 2):
-        bundle = tmp_path / f"export-{number}"
-        bundle.mkdir()
-        (bundle / "result.json").write_text(
-            json.dumps(
-                {
-                    "chats": {
-                        "list": [
-                            {
-                                "id": 5,
-                                "name": "Synthetic collision",
-                                "messages": [
-                                    {
-                                        "id": 1048576,
-                                        "type": "message",
-                                        "date": "2026-03-31T21:00:00Z",
-                                        "date_unixtime": "1774990800",
-                                        "text": f"Export {number}",
-                                    }
-                                ],
-                            }
-                        ]
-                    }
-                }
-            ),
-            encoding="utf-8",
-        )
-        import_telegram_export(paths, export_path=bundle, account="personal")
-    normalized, _ = normalize_telegram_day(paths, date="2026-03-31")
-    events = read_jsonl(normalized)
-    assert len(events) == 3
-    assert {e["text"] for e in events} == {"same text", "Export 1", "Export 2"}
-    assert sorted(e["raw_ref"]["locator"]["line"] for e in events) == [1, 2, 3]
-    before = snapshot(tmp_path)
-
-    result = runner.invoke(app, ["events", "overlaps", "--root", str(paths.root)])
-
-    assert result.exit_code == 0, result.output
-    report = json.loads(result.stdout)
-    assert report["groups"] == []  # No repeated key within any single audit namespace.
-    assert report["normalization_collisions"] == []
-    repeat = runner.invoke(app, ["events", "overlaps", "--root", str(paths.root)])
-    assert repeat.exit_code == 0 and repeat.stdout == result.stdout
-    assert snapshot(tmp_path) == before
-
-
-def test_overlaps_does_not_warn_for_two_isolated_exports_without_native_capture(tmp_path) -> None:
-    paths = RecallPaths.from_root(tmp_path)
-    rows = [telegram_row(capture_mode="import", import_id=bundle) for bundle in ("one", "two")]
-    write_jsonl(paths.raw_capture_dir("telegram", "2026-03-31") / "updates.jsonl", rows)
-    before = snapshot(tmp_path)
-
-    report = inspect_overlaps(paths, sources=["telegram"])
-
-    assert report["groups"] == []
-    assert report["normalization_collisions"] == []
-    assert snapshot(tmp_path) == before
-
-
-@pytest.mark.parametrize("change", ["account", "chat", "message", "same_namespace"])
-def test_overlaps_does_not_warn_for_separate_keys_or_one_import_namespace(tmp_path, change) -> None:
-    paths = RecallPaths.from_root(tmp_path)
-    original = telegram_row(capture_mode="import", import_id="one")
-    other = telegram_row(capture_mode="import", import_id="two")
-    if change == "account":
-        other["account"] = "work"
-    elif change == "chat":
-        other["payload"]["message"]["chat_id"] = 7
-    elif change == "message":
-        other["payload"]["message"]["id"] = 8
-    else:
-        other["import_id"] = "one"
-    write_jsonl(
-        paths.raw_capture_dir("telegram", "2026-03-31") / "updates.jsonl", [original, other]
-    )
-
-    report = inspect_overlaps(paths, sources=["telegram"])
-
-    assert report["normalization_collisions"] == []
