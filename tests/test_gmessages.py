@@ -99,3 +99,19 @@ def test_replay_normalizes_messages_and_phone_identities(tmp_path):
     assert rows[1]["tags"] == ["message", "gmessages", "from_me"]
     assert set(rows[0]["participant_identity_ids"]) == {casey, me}
     assert rows[0]["raw_ref"]["locator"]["message_id"] == "m1"
+
+
+def test_capture_command_records_people_in_the_archive(tmp_path):
+    from typer.testing import CliRunner
+
+    from recall.cli.main import app
+
+    store = _store(tmp_path)
+    root = tmp_path / "archive"
+    result = CliRunner().invoke(
+        app, ["capture", "gmessages", "--root", str(root), "--store", str(store)]
+    )
+    assert result.exit_code == 0, result.output
+    with sqlite3.connect(RecallPaths.from_root(root).database) as db:
+        values = {value for (value,) in db.execute("select value from identities")}
+    assert "+14035550101" in values

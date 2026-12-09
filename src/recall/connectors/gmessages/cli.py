@@ -6,6 +6,7 @@ import typer
 
 from recall.config import resolve_root
 from recall.connectors.gmessages.capture import capture_gmessages, default_store
+from recall.connectors.gmessages.normalize import sync_gmessages_entities
 from recall.storage.paths import RecallPaths
 
 
@@ -23,6 +24,9 @@ def capture_gmessages_command(
     except (OSError, ValueError) as exc:
         typer.echo(str(exc), err=True)
         raise typer.Exit(1) from exc
+    if result.path is not None:
+        # Journals and the address-book sync name people through the archive's database.
+        sync_gmessages_entities(paths, date=result.path.parent.name)
     typer.echo(f"captured={result.captured}")
     typer.echo(f"raw={result.path or '-'}")
     typer.echo(f"cursor_before={result.cursor_before if result.cursor_before is not None else '-'}")
