@@ -20,7 +20,7 @@ Everything lives under `RECALL_HOME`, default `~/.local/share/recall`:
 | `nightly.log` | One line per nightly run: time, exit code, days journaled |
 | `update.lock` | Shared by the nightly and the refresh so they never overlap |
 
-On kit, the [NixOS module](https://github.com/suderman/nixos/blob/main/modules/home/default/options/recall.nix)
+On bot, the [NixOS module](https://github.com/suderman/nixos/blob/main/modules/home/default/options/recall.nix)
 (`services.recall`) runs these user services:
 
 | Unit | Does |
@@ -122,7 +122,9 @@ ln -s "$PWD/skills/recall-history" ~/.agents/skills/recall-history
 ```
 
 Its wrapper runs this checkout's code against the main archive and refuses
-capture, indexing and root overrides. It is a guard rail, not a sandbox.
+capture, indexing and root overrides. It is a guard rail, not a sandbox. On a
+host without the archive, it runs the same script on `RECALL_HOST` (default
+`bot`) over SSH, from the checkout at the same path under the home directory.
 
 ## Sources
 
@@ -185,7 +187,7 @@ recall state show bluebubbles --root ~/.local/share/recall/bluebubbles --json
 ```
 
 Register `/bluebubbles/webhook?token=...` on the BlueBubbles server at the
-receiver's address (on kit, through the SSH tunnel to `bub`). Missed webhooks are
+receiver's address (on bot, through the SSH tunnel to `bub`). Missed webhooks are
 not fetched on their own. After an outage, run `recover` with `server_url` set and
 `BLUEBUBBLES_PASSWORD` exported; it pulls the gap over REST and advances its
 cursor only after every page succeeds.

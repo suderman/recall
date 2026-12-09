@@ -24,7 +24,7 @@ Recall also has cross-source identity resolution, attachment metadata, isolated
 replay, SQLite full-text search, a cross-channel list of unanswered messages, and
 cited Org journal generation through Pi.
 
-There is no web UI. The nightly loop is `recall-nightly`; on kit, the
+There is no web UI. The nightly loop is `recall-nightly`; on bot, the
 [NixOS module](https://github.com/suderman/nixos/blob/main/modules/home/default/options/recall.nix)
 schedules it and runs the capture services. Worklogs, voice and fuzzy cross-source
 deduplication are not implemented. A passing hash or citation check does not prove
@@ -176,7 +176,7 @@ derived views in `data/derived/`, and SQLite identities/cursors in
 Back up raw evidence, acquired bytes, state and accepted replay workspaces
 alongside journals. Git ignores private data and config; that is not a backup.
 Keep the real archive outside the checkout, where `git clean` cannot reach it.
-On kit it belongs in `~/.local/share/recall/archive`. Schema changes to an
+On bot it belongs in `~/.local/share/recall/archive`. Schema changes to an
 existing database need `recall migrate`, which backs it up first.
 
 Source lives in `src/recall/`; fixtures and regressions live in `tests/`.

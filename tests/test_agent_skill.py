@@ -25,6 +25,10 @@ def wrapper(tmp_path: Path) -> tuple[Path, Path, dict[str, str]]:
     nix = commands / "nix"
     nix.write_text(f"#!{sys.executable}\nimport json, sys\nprint(json.dumps(sys.argv[1:]))\n")
     nix.chmod(0o755)
+    ssh = commands / "ssh"
+    ssh.write_text(nix.read_text())
+    ssh.chmod(0o755)
+    (tmp_path / "home" / ".local" / "share" / "recall" / "archive" / "data").mkdir(parents=True)
     environment = {**os.environ, "PATH": f"{commands}:{os.environ['PATH']}"}
     environment["RECALL_ROOT"] = str(tmp_path / "wrong archive")
     environment["HOME"] = str(tmp_path / "home")
@@ -58,7 +62,7 @@ def test_skill_wrapper_quotes_arguments_and_uses_its_checkout(
         "3",
         "--json",
         "--root",
-        str(root),
+        str(tmp_path / "home" / ".local" / "share" / "recall" / "archive"),
     ]
     assert not (tmp_path / "must-not-exist").exists()
 
@@ -108,7 +112,7 @@ def test_skill_wrapper_runs_waiting_outside_search(
         "--days",
         "3",
         "--root",
-        str(root),
+        str(tmp_path / "home" / ".local" / "share" / "recall" / "archive"),
     ]
 
 
@@ -132,19 +136,36 @@ def test_skill_bundle_has_discovery_metadata_and_readable_org_workflow() -> None
         assert boundary in workflow
 
 
-def test_skill_wrapper_prefers_the_main_archive_outside_the_checkout(
+def test_skill_wrapper_runs_on_the_archive_host_when_none_is_local(
     wrapper: tuple[Path, Path, dict[str, str]], tmp_path: Path
 ) -> None:
     script, root, environment = wrapper
-    archive = tmp_path / "home" / ".local" / "share" / "recall" / "archive"
-    (archive / "data").mkdir(parents=True)
+    shutil.rmtree(tmp_path / "home" / ".local")
+    text = "Alex; touch must-not-exist $(false)"
     result = subprocess.run(
-        ["bash", str(script), "query", "school"],
+        ["bash", str(script), "person", text, "--json"],
         env=environment,
         capture_output=True,
         text=True,
         check=True,
     )
     arguments = json.loads(result.stdout)
-    assert arguments[:3] == ["develop", "--offline", str(root)]
-    assert arguments[-2:] == ["--root", str(archive)]
+    assert arguments[:3] == ["-o", "BatchMode=yes", "bot"]
+    # The remote shell parses the command; it must get the same script and words back.
+    parsed = subprocess.run(
+        ["bash", "-c", f"printf '%s\\0' {arguments[3]}"],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    remote = str(root / "skills" / "recall-history" / "scripts" / "lookup.sh")
+    words = ["RECALL_ON_HOST=1", "bash", remote, "person", text, "--json"]
+    assert parsed.stdout.split("\0")[:-1] == words
+
+    environment["RECALL_ON_HOST"] = "1"
+    result = subprocess.run(
+        ["bash", str(script), "person", "Alex"], env=environment, capture_output=True, text=True
+    )
+    assert result.returncode == 1
+    assert not result.stdout
+    assert "No Recall archive" in result.stderr

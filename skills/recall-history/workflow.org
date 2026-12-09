@@ -8,7 +8,9 @@ model calls. A lookup result is evidence for an answer, not the answer itself.
 Resolve =scripts/lookup.sh= relative to this skill directory. Run it with Bash
 from any working directory. It resolves the containing Recall checkout even
 through the installed skill symlink. It searches the main archive at
-=~/.local/share/recall/archive= when present, otherwise the checkout's own index.
+=~/.local/share/recall/archive=. On a host without one, it runs itself on bot
+(or =RECALL_HOST=) over SSH, from the same checkout path there. An SSH failure
+means bot is unreachable or Jon's key is locked, not that the history is empty.
 It ignores =RECALL_ROOT= by passing an explicit root. Nix runs offline against the
 checkout's existing flake; it may write normal Nix caches, not archive evidence.
 

@@ -15,9 +15,17 @@ done
 
 script=$(realpath -- "${BASH_SOURCE[0]}")
 checkout=$(realpath -- "$(dirname -- "$script")/../../..")
-# The main archive lives outside the checkout; older setups kept it inside.
 archive="$HOME/.local/share/recall/archive"
-[ -d "$archive/data" ] || archive=$checkout
+if [ ! -d "$archive/data" ]; then
+  # The archive lives on one host (RECALL_HOST, default bot); run this same script
+  # there, from the checkout at the same place under the home directory.
+  if [ -n "${RECALL_ON_HOST-}" ]; then
+    printf "%s\n" "No Recall archive at $archive on $(hostname -s)." >&2
+    exit 1
+  fi
+  remote=$(printf "%q " "${checkout#"$HOME"/}/skills/recall-history/scripts/lookup.sh" "$@")
+  exec ssh -o BatchMode=yes "${RECALL_HOST:-bot}" "RECALL_ON_HOST=1 bash $remote"
+fi
 # The dev shell runs checkout source relative to the working directory.
 cd -- "$checkout"
 if [ "$1" = waiting ]; then
