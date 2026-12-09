@@ -279,6 +279,20 @@ recall entities show resolutions --root /path/to/archive
 recall entities match --root /path/to/archive
 ```
 
+Name people from a local vCard address book, such as vdirsyncer's CardDAV copy:
+
+```bash
+recall entities sync contacts --root /path/to/archive --dir ~/.local/share/contacts
+```
+
+Each card becomes a person with contact identities for its phones (normalized to
+E.164) and emails. A card whose handle already belongs to exactly one person from
+another source joins that person. A number on two cards names neither. The
+command then runs `entities match`, so iMessage, email and other identities with
+the same handle take the card's name in search and journals. The nightly runs it
+when `RECALL_CONTACTS_DIR` (default `~/.local/share/contacts`) exists. Deleted
+cards are not removed.
+
 Schema changes to an existing database are explicit. Commands refuse a database
 that lacks newer columns instead of altering it. `recall migrate` writes an
 owner-only backup under `data/state/backups/`, then adds the missing columns:

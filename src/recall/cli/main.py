@@ -19,6 +19,7 @@ from recall.cli.entities import (
     show_people,
     show_resolutions,
     show_unresolved_identities,
+    sync_contacts_command,
 )
 from recall.cli.events import show_events, show_overlaps
 from recall.cli.journal import build as build_journals
@@ -233,6 +234,7 @@ entities_sync_app.command("slack")(sync_slack_entities)
 entities_sync_app.command("bluebubbles")(sync_bluebubbles_entities)
 entities_sync_app.command("telegram")(sync_telegram_entities)
 entities_sync_app.command("email")(sync_email_entities)
+entities_sync_app.command("contacts")(sync_contacts_command)
 entities_show_app.command("people")(show_people)
 entities_show_app.command("identities")(show_identities)
 entities_show_app.command("resolutions")(show_resolutions)

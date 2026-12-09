@@ -5,6 +5,7 @@ from dataclasses import dataclass
 
 import sqlalchemy as sa
 
+from recall.entities.resolve import norm_phone
 from recall.storage.db import aliases, connect, identities, identity_aliases, persons, resolutions
 from recall.storage.paths import RecallPaths
 
@@ -66,11 +67,6 @@ def _norm_email(value: str) -> str:
     return value.strip().lower()
 
 
-def _norm_phone(value: str) -> str:
-    keep = [ch for ch in value if ch.isdigit() or ch == "+"]
-    return "".join(keep)
-
-
 def _norm_handle(value: str) -> str:
     return value.strip().lower().lstrip("@")
 
@@ -82,7 +78,7 @@ def _kind_bucket(
     if kind in {"email"}:
         return ("email", _norm_email(value))
     if kind in {"phone", "phone_number"}:
-        return ("phone", _norm_phone(value))
+        return ("phone", norm_phone(value))
     if kind in {"username", "handle"}:
         return ("handle", _norm_handle(value))
     if alias_source and alias_source.endswith("_email"):
@@ -90,7 +86,7 @@ def _kind_bucket(
     if alias_source and alias_source.endswith("_username"):
         return ("handle", _norm_handle(value))
     if alias_source and alias_source.endswith("_phone_number"):
-        return ("phone", _norm_phone(value))
+        return ("phone", norm_phone(value))
     return None
 
 

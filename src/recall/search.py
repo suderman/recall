@@ -39,6 +39,7 @@ CREATE TABLE event_dates(event_id TEXT, date TEXT, PRIMARY KEY(event_id,date));
 CREATE TABLE event_identities(event_id TEXT, identity_id TEXT,
  PRIMARY KEY(event_id,identity_id));
 CREATE TABLE identity_labels(identity_id TEXT, label TEXT, PRIMARY KEY(identity_id,label));
+CREATE TABLE identity_people(identity_id TEXT PRIMARY KEY, name TEXT NOT NULL);
 CREATE INDEX events_time ON events(instant);
 CREATE INDEX dates_lookup ON event_dates(date,event_id);
 CREATE INDEX identities_lookup ON event_identities(identity_id,event_id);
@@ -119,6 +120,28 @@ def build_index(
                 for labels in labels_by_root.values():
                     for identity, values in labels.items():
                         observed_labels.setdefault(identity, set()).update(values)
+                # The person each identity is bound to, as named in the root's database.
+                people: dict[str, str] = {}
+                for paths in roots:
+                    if paths.database.exists():
+                        with closing(_read_only(paths.database)) as db:
+                            tables = {
+                                name
+                                for (name,) in db.execute(
+                                    "SELECT name FROM sqlite_master WHERE type='table'"
+                                )
+                            }
+                            if not {"identities", "persons"} <= tables:
+                                continue
+                            people.update(
+                                db.execute(
+                                    "SELECT i.identity_id, p.display_name FROM identities i "
+                                    "JOIN persons p ON p.person_id = i.person_id"
+                                ).fetchall()
+                            )
+                for identity, name in people.items():
+                    observed_labels.setdefault(identity, set()).add(name)
+                connection.executemany("INSERT INTO identity_people VALUES(?,?)", people.items())
                 connection.executemany(
                     "INSERT INTO identity_labels VALUES(?,?)",
                     [(key, value) for key, values in observed_labels.items() for value in values],
@@ -444,7 +467,7 @@ PEOPLE_SHOWN = 6
 HANDLE = re.compile(r"^\S+@\S+$|^\+\d{7,}$|^@\w+$")
 # The kind tags connectors store as an identity's label, such as "Slack user ID".
 KIND_LABEL = re.compile(
-    r"^(BlueBubbles|Email|Google Messages|Slack|Telegram)( (bot|profile|user|chat))?"
+    r"^(BlueBubbles|Contact|Email|Google Messages|Slack|Telegram)( (bot|profile|user|chat))?"
     r" (ID|address|email|handle|phone)$"
 )
 # Opaque source IDs: Telegram's numbers, Slack's U024FEL01.
@@ -506,6 +529,12 @@ def _people(
             labels = headers[identity]
         else:
             labels = sorted(stored, key=rank)
+        # A bound person's name leads: an address book or manual rule names them.
+        person = connection.execute(
+            "SELECT name FROM identity_people WHERE identity_id=?", (identity,)
+        ).fetchone()
+        if person:
+            labels = list(dict.fromkeys([person[0], *labels]))
         people.append(
             {
                 "identity_id": identity,

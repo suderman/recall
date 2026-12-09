@@ -151,3 +151,31 @@ def run_entity_matching(
     typer.echo(f"manual_resolutions={result.manual_resolutions_applied}")
     typer.echo(f"automatic_resolutions={result.automatic_resolutions_applied}")
     typer.echo(f"person_merges={result.person_merges_applied}")
+
+
+def sync_contacts_command(
+    directory: Path = typer.Option(
+        None, "--dir", help="vCard directory (default: ~/.local/share/contacts)."
+    ),
+    root: Path | None = typer.Option(
+        None,
+        "--root",
+        file_okay=False,
+        dir_okay=True,
+        resolve_path=True,
+        help="Workspace root to use.",
+    ),
+) -> None:
+    """Name people from a local vCard address book, then match identities."""
+    from recall.connectors.contacts import default_directory, sync_contacts
+
+    source = directory or default_directory()
+    if not source.is_dir():
+        typer.echo(f"No vCard directory at {source}", err=True)
+        raise typer.Exit(1)
+    result = sync_contacts(_paths_for(root), source)
+    typer.echo(f"cards={result.cards}")
+    typer.echo(f"persons_created={result.persons_created}")
+    typer.echo(f"persons_joined={result.persons_joined}")
+    typer.echo(f"identities={result.identities}")
+    typer.echo(f"identities_bound={result.identities_bound}")

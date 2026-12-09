@@ -156,3 +156,16 @@ def test_journal_days_repick_and_retry_when_a_login_is_exhausted(tmp_path):
     ]
     assert result.returncode == 1
     assert "retrying on another Pi login" in result.stderr
+
+
+def test_contacts_sync_runs_when_an_address_book_exists(tmp_path, monkeypatch):
+    book = tmp_path / "contacts"
+    book.mkdir()
+    monkeypatch.setenv("RECALL_CONTACTS_DIR", str(book))
+    result, lines, _ = _nightly(tmp_path, "2026-10-12")
+    assert result.returncode == 0, result.stderr
+    sync = [line for line in lines if line.startswith("entities sync contacts")]
+    assert sync and f"--dir {book}" in sync[0]
+    assert lines.index(sync[0]) < next(
+        i for i, line in enumerate(lines) if line.startswith("rebuild")
+    )

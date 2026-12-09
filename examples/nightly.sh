@@ -70,6 +70,16 @@ if [[ -f $gmcli_store/gmcli.db ]]; then
   fi
 fi
 
+# Name people from the local address book (vdirsyncer's CardDAV copy) for search
+# and journals. A failure keeps yesterday's names.
+contacts=${RECALL_CONTACTS_DIR:-$HOME/.local/share/contacts}
+if [[ -d $contacts ]]; then
+  if ! recall entities sync contacts --root "$archive" --dir "$contacts"; then
+    status=1
+    echo "recall-nightly: contacts sync failed; keeping saved names" >&2
+  fi
+fi
+
 # Replay from the oldest journal day through today so late arrivals are included.
 # Journals need the local replay; the other steps only warn and fail the run at the end.
 first=${days[0]:-$today}

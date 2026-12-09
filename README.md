@@ -18,6 +18,7 @@ Capture first, interpret later.
 | Google Messages | RCS and SMS from a local [gmcli](https://github.com/fdsouvenir/gmcli) archive (`recall capture gmessages`) |
 | Email | Local notmuch queries |
 | Calendar | Local khal queries |
+| Contacts | Local vCards (vdirsyncer) name people across sources |
 
 Recall also has cross-source identity resolution, source-native attachment
 metadata and optional byte downloads, isolated replay, SQLite full-text search,

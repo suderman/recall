@@ -29,9 +29,15 @@ def _norm_email(value: str) -> str:
     return value.strip().lower()
 
 
-def _norm_phone(value: str) -> str:
-    keep = [ch for ch in value if ch.isdigit() or ch == "+"]
-    return "".join(keep)
+def norm_phone(value: str) -> str:
+    """E.164 for matching: (403) 470-1512, 14034701512 and +14034701512 agree."""
+    digits = "".join(ch for ch in value if ch.isdigit())
+    if len(digits) == 10:
+        digits = "1" + digits
+    return "+" + digits if digits else ""
+
+
+_norm_phone = norm_phone
 
 
 def _norm_handle(value: str) -> str:
