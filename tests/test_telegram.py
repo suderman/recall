@@ -146,13 +146,13 @@ def test_normalize_telegram_day_writes_events_and_artifacts(tmp_path) -> None:
         "path": "data/raw/telegram/2026-03-31/updates.jsonl",
         "locator": {"line": 1, "message_id": 9001, "chat_id": 1001},
     }
-    assert first["tags"] == ["message", "telegram", "text"]
+    assert first["tags"] == ["message", "telegram", "text", "group"]
 
     second = records[1]
     assert second["sender_identity_id"] == "ident_telegram_user_99"
     assert second["source_urls"] == ["https://example.com/photo"]
     assert len(second["artifact_ids"]) == 1
-    assert second["tags"] == ["message", "telegram", "photo"]
+    assert second["tags"] == ["message", "telegram", "photo", "group"]
 
     artifact = artifact_records[0]
     assert artifact["source"] == "telegram"

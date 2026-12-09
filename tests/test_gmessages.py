@@ -96,7 +96,7 @@ def test_replay_normalizes_messages_and_phone_identities(tmp_path):
     assert [row["text"] for row in rows] == ["Pick up at six?", "Yes, see you then"]
     casey, me = rows[0]["sender_identity_id"], rows[1]["sender_identity_id"]
     assert casey.startswith("ident_gmessages_phone_") and casey != me
-    assert rows[1]["tags"] == ["message", "gmessages", "from_me"]
+    assert rows[1]["tags"] == ["message", "gmessages", "from_me", "direct"]
     assert set(rows[0]["participant_identity_ids"]) == {casey, me}
     assert rows[0]["raw_ref"]["locator"]["message_id"] == "m1"
 

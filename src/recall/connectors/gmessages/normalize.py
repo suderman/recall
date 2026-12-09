@@ -12,6 +12,7 @@ from typing import Any
 from recall.entities.enrich import enrich_events_with_people
 from recall.entities.storage import upsert_identities, upsert_identity_aliases
 from recall.normalize.events import NormalizedEvent, RawReference
+from recall.normalize.reply_tags import automated_number, reply_tags
 from recall.storage.jsonl import write_artifact_metadata, write_normalized_events
 from recall.storage.paths import RecallPaths
 
@@ -73,6 +74,27 @@ def _sender(row: dict[str, Any]) -> dict[str, Any] | None:
     return row.get("sender")
 
 
+def _reply_tags(row: dict[str, Any]) -> list[str]:
+    message, conversation = row["message"], row["conversation"]
+    me = {str(p.get("id")) for p in _participants(row) if p.get("is_me")}
+    try:
+        reactions = json.loads(message.get("reactions_json") or "[]") or []
+    except json.JSONDecodeError:
+        reactions = []
+    reacted = any(
+        me & {str(item) for item in reaction.get("participants") or []}
+        for reaction in reactions
+        if isinstance(reaction, dict)
+    )
+    sender = _sender(row) or {}
+    return reply_tags(
+        from_me=bool(message.get("is_from_me")),
+        direct=not conversation.get("is_group"),
+        acknowledged=reacted,
+        automated=automated_number(str(sender.get("e164") or sender.get("formatted_number") or "")),
+    )
+
+
 def _text(message: dict[str, Any]) -> str:
     body = str(message.get("body") or "")
     if message.get("media_id") and not body:
@@ -116,7 +138,7 @@ def normalize_gmessages_day(paths: RecallPaths, *, date: str) -> tuple[Path, Pat
                 path=raw_path,
                 locator={"line": row["_line"], "message_id": str(message["message_id"])},
             ),
-            tags=["message", SOURCE] + (["from_me"] if message.get("is_from_me") else []),
+            tags=["message", SOURCE] + _reply_tags(row),
         )
     events = list(latest.values())
     enrich_events_with_people(paths, events)

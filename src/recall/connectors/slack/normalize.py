@@ -16,6 +16,7 @@ from recall.connectors.slack.capture import (
 from recall.entities.enrich import enrich_events_with_people
 from recall.normalize.artifacts import NormalizedArtifact, RemoteLocator
 from recall.normalize.events import NormalizedEvent, RawReference
+from recall.normalize.reply_tags import reply_tags
 from recall.storage.jsonl import write_artifact_metadata, write_normalized_events
 from recall.storage.paths import RecallPaths
 
@@ -201,10 +202,9 @@ def normalize_slack_day(paths: RecallPaths, *, date: str) -> Path:
     conversations = {conversation["id"]: conversation for conversation in conversations_list}
     account = str(metadata.get("account") or "default")
 
+    self_user_id = str(metadata.get("user_id")) if metadata.get("user_id") else None
     conversation_participants, thread_participants = build_participant_index(
-        conversations,
-        messages,
-        str(metadata.get("user_id")) if metadata.get("user_id") else None,
+        conversations, messages, self_user_id
     )
 
     events: list[NormalizedEvent] = []
@@ -240,7 +240,18 @@ def normalize_slack_day(paths: RecallPaths, *, date: str) -> Path:
             },
         )
         sender_identity_id = slack_identity_id(message)
-        tags = ["message"]
+        reacted = any(
+            self_user_id in (reaction.get("users") or [])
+            for reaction in message.get("reactions") or []
+            if isinstance(reaction, dict)
+        )
+        tags = ["message"] + reply_tags(
+            from_me=bool(self_user_id) and message.get("user") == self_user_id,
+            direct=conversation["kind"] == "im",
+            mention=bool(self_user_id) and f"<@{self_user_id}>" in text,
+            acknowledged=bool(self_user_id) and reacted,
+            automated=bool(message.get("bot_id")) or message.get("user") == "USLACKBOT",
+        )
         source_urls = link_values(text)
         event_artifacts = message_artifact_records(
             account=account,

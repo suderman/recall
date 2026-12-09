@@ -12,6 +12,7 @@ from recall.connectors.telegram.export_scope import ExportScope, export_scope
 from recall.entities.enrich import enrich_events_with_people
 from recall.normalize.artifacts import NormalizedArtifact, RemoteLocator
 from recall.normalize.events import NormalizedEvent, RawReference
+from recall.normalize.reply_tags import reply_tags
 from recall.storage.jsonl import write_artifact_metadata, write_normalized_events
 from recall.storage.paths import RecallPaths
 
@@ -482,6 +483,74 @@ def _artifact_records(
     ]
 
 
+def _self_view(rows: list[dict[str, Any]]) -> tuple[str | None, set[tuple[str, str]], set[str]]:
+    """The author's user ID, outgoing message keys and usernames seen in a day's updates."""
+    self_id: str | None = None
+    outgoing: set[tuple[str, str]] = set()
+    for row in rows:
+        payload = row.get("payload") if isinstance(row.get("payload"), dict) else {}
+        if payload.get("@type") == "updateOption" and payload.get("name") == "my_id":
+            value = payload.get("value")
+            if isinstance(value, dict) and value.get("value") is not None:
+                self_id = str(value["value"])
+        message = _message(payload)
+        if message.get("is_outgoing") and message.get("id") is not None:
+            outgoing.add((str(message.get("chat_id")), str(message["id"])))
+            sender = message.get("sender_id") or {}
+            if self_id is None and isinstance(sender, dict) and sender.get("user_id") is not None:
+                self_id = str(sender["user_id"])
+    usernames: set[str] = set()
+    for row in rows:
+        payload = row.get("payload") if isinstance(row.get("payload"), dict) else {}
+        user = _user_map(payload).get(int(self_id)) if self_id else None
+        names = (user or {}).get("usernames") or {}
+        if isinstance(names, dict):
+            usernames.update(f"@{name}".lower() for name in names.get("active_usernames") or [])
+    return self_id, outgoing, usernames
+
+
+def _reply_tags(
+    payload: dict[str, Any],
+    message: dict[str, Any],
+    content: dict[str, Any],
+    view: tuple[str | None, set[tuple[str, str]], set[str]],
+) -> list[str]:
+    self_id, outgoing, usernames = view
+    chat_type = _chat(payload).get("type")
+    chat_type = chat_type if isinstance(chat_type, dict) else {}
+    kind = chat_type.get("@type")
+    sender = message.get("sender_id") if isinstance(message.get("sender_id"), dict) else {}
+    sender_user = (
+        _user_map(payload).get(int(sender["user_id"]))
+        if sender.get("user_id") is not None
+        else None
+    )
+    bot = ((sender_user or {}).get("type") or {}).get("@type") == "userTypeBot"
+    text_value = content.get("text") or content.get("caption") or {}
+    entities = text_value.get("entities") if isinstance(text_value, dict) else None
+    text = str(text_value.get("text") or "") if isinstance(text_value, dict) else ""
+    mention = False
+    for entity in entities or []:
+        entity_type = entity.get("type") or {}
+        if entity_type.get("@type") == "textEntityTypeMentionName":
+            mention |= self_id is not None and str(entity_type.get("user_id")) == self_id
+        elif entity_type.get("@type") == "textEntityTypeMention":
+            start, length = int(entity.get("offset", 0)), int(entity.get("length", 0))
+            mention |= text[start : start + length].lower() in usernames
+    reply_to = message.get("reply_to") if isinstance(message.get("reply_to"), dict) else {}
+    reply_key = (
+        str(reply_to.get("chat_id") or message.get("chat_id")),
+        str(reply_to.get("message_id")),
+    )
+    mention |= reply_to.get("message_id") is not None and reply_key in outgoing
+    return reply_tags(
+        from_me=bool(message.get("is_outgoing")),
+        direct=kind in {"chatTypePrivate", "chatTypeSecret"},
+        mention=mention,
+        automated=bot or bool(chat_type.get("is_channel")),
+    )
+
+
 def normalize_telegram_day(paths: RecallPaths, *, date: str) -> tuple[Path, Path]:
     parse_date(date)
     paths.ensure_directories()
@@ -490,6 +559,7 @@ def normalize_telegram_day(paths: RecallPaths, *, date: str) -> tuple[Path, Path
         raise FileNotFoundError(f"Missing Telegram raw capture for {date} in {raw_dir}")
 
     rows = _load_raw_updates(updates_path)
+    view = _self_view(rows)
     events: list[NormalizedEvent] = []
     artifacts: list[NormalizedArtifact] = []
 
@@ -551,7 +621,7 @@ def normalize_telegram_day(paths: RecallPaths, *, date: str) -> tuple[Path, Path
                     },
                 ),
                 raw_fragment=None,
-                tags=_message_tags(message, tags),
+                tags=_message_tags(message, tags) + _reply_tags(payload, message, content, view),
             )
         )
 

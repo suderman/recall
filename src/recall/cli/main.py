@@ -41,6 +41,7 @@ from recall.cli.search import (
     status as search_status,
 )
 from recall.cli.timeline import build_timeline
+from recall.cli.waiting import waiting_command
 from recall.config import resolve_root
 from recall.connectors.bluebubbles.cli import (
     export_bluebubbles_history_bundle,
@@ -101,6 +102,7 @@ app.add_typer(events_app, name="events")
 app.add_typer(timeline_app, name="timeline")
 app.add_typer(journal_app, name="journal")
 app.add_typer(search_app, name="search")
+app.command("waiting")(waiting_command)
 app.add_typer(artifacts_app, name="artifacts")
 app.add_typer(entities_app, name="entities")
 app.add_typer(state_app, name="state")

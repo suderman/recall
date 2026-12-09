@@ -161,7 +161,7 @@ def test_service_normalization_preserves_event_contract_and_no_artifacts(tmp_pat
             "locator": {"line": 1, "message_id": 9001, "chat_id": 1001},
         },
         "raw_fragment": None,
-        "tags": ["message", "telegram", case["tag"], "reply", "forwarded", "album"],
+        "tags": ["message", "telegram", case["tag"], "reply", "forwarded", "album", "group"],
     }
     assert artifacts == b""
 

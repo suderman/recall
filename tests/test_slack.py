@@ -288,7 +288,7 @@ def test_normalize_slack_day_builds_daily_events(tmp_path) -> None:
         },
     }
     assert first["raw_fragment"] is None
-    assert first["tags"] == ["message"]
+    assert first["tags"] == ["message", "from_me", "group"]
 
     artifact = artifact_records[0]
     assert artifact["artifact_id"] == first["artifact_ids"][0]
@@ -691,3 +691,32 @@ def test_slack_capture_reads_the_workspace_env_file(tmp_path, monkeypatch) -> No
     # The token check passes, so the command reaches its own argument validation.
     assert "Missing Slack token" not in result.output
     assert "Use either --date or --incremental" in result.output
+
+
+def test_slack_capture_records_people_in_the_archive(tmp_path, monkeypatch) -> None:
+    import sqlite3
+    from contextlib import contextmanager
+
+    from typer.testing import CliRunner
+
+    from recall.cli.main import app
+
+    @contextmanager
+    def fake_client(token):
+        del token
+        yield FakeSlackClient()
+
+    monkeypatch.setenv("RECALL_TEST_SLACK_TOKEN", "xoxp-fixture")
+    monkeypatch.setattr("recall.connectors.slack.cli.SlackApiClient", fake_client)
+    sources = tmp_path / "config" / "sources"
+    sources.mkdir(parents=True)
+    (sources / "slack.toml").write_text('token_env_var = "RECALL_TEST_SLACK_TOKEN"\n')
+
+    result = CliRunner().invoke(
+        app, ["capture", "slack", "--root", str(tmp_path), "--date", "2026-03-31"]
+    )
+
+    assert result.exit_code == 0, result.output
+    with sqlite3.connect(RecallPaths.from_root(tmp_path).database) as db:
+        aliases = {value for (value,) in db.execute("select value from identity_aliases")}
+    assert "Ariel" in aliases

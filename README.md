@@ -80,6 +80,27 @@ Results cite saved evidence. Person lookup keeps ambiguous identities separate.
 The index is a snapshot; inspect its date bounds and freshness before treating
 an empty result as meaningful. See [search and recall](docs/usage.md#search-and-recall).
 
+## See what is waiting on you
+
+`recall waiting` lists conversations where someone else spoke last and you have
+not answered, across Slack, Telegram, iMessage, Google Messages and email:
+
+```bash
+recall waiting --root /path/to/archive            # last 7 days, text
+recall waiting --root /path/to/archive --days 2 --json
+recall waiting --root /path/to/archive --source slack --source telegram
+```
+
+One-to-one chats count whenever the other person spoke last. Group chats count
+only when you were mentioned or replied to, or someone answered a Slack thread
+you posted in. Writing, a tapback or a reaction counts as answering; bots, short
+codes and toll-free numbers never wait on you. Chats come from the replays beside
+the archive (or `--include-root`). Email is asked of notmuch at run time: inbox mail
+to you, not tagged `replied`, from someone you have written to, and not a mailing
+list. Recall keeps no read state, so this is unanswered rather than unread.
+[`examples/refresh.sh`](examples/refresh.sh), packaged as `recall-refresh`, keeps
+chats current between nightly runs; see [the nightly loop](#nightly-loop).
+
 ## Rebuild without changing the archive
 
 Replay saved captures into a separate workspace. Email and calendar, when
@@ -143,6 +164,12 @@ when you like; Recall refuses to overwrite an edited entry. If Slack capture or 
 day's journal fails, or a BlueBubbles or Telegram replay or the search index fails,
 the loop still finishes the rest, then exits with failure so systemd can send an alert.
 Only a failed local replay stops it early, since journals depend on it.
+
+`recall-refresh` is the quick half for `recall waiting`, meant for a timer every
+15 minutes: it fetches new Slack and Google Messages and rebuilds yesterday and
+today for the four chat sources, with no index, journal or model call. It shares
+`update.lock` under the Recall home with the nightly, so a refresh skips while the
+nightly runs and the nightly waits for a refresh to finish.
 
 ## Storage and development
 

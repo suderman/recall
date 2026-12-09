@@ -12,6 +12,7 @@ from recall.connectors.bluebubbles.messages import handle_value, message_chat, p
 from recall.entities.enrich import enrich_events_with_people
 from recall.normalize.artifacts import NormalizedArtifact, RemoteLocator
 from recall.normalize.events import NormalizedEvent, RawReference
+from recall.normalize.reply_tags import automated_number, reply_tags
 from recall.storage.jsonl import write_artifact_metadata, write_normalized_events
 from recall.storage.paths import RecallPaths
 
@@ -240,7 +241,14 @@ def normalize_bluebubbles_day(paths: RecallPaths, *, date: str) -> tuple[Path, P
                 artifact_ids=[artifact.artifact_id for artifact in event_artifacts],
                 raw_ref=raw_ref,
                 raw_fragment=None,
-                tags=["message", "bluebubbles"],
+                tags=["message", "bluebubbles"]
+                + reply_tags(
+                    from_me=bool(data.get("isFromMe")),
+                    # Apple chat GUIDs mark one-to-one chats with ";-;" and groups with ";+;".
+                    direct=";-;" in conversation_id,
+                    reaction=bool(data.get("associatedMessageType")),
+                    automated=automated_number(handle_value(data.get("handle"))),
+                ),
             )
         )
 

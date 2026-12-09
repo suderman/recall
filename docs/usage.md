@@ -266,6 +266,29 @@ its Nix environment, not an unrelated `RECALL_ROOT`. It permits only query,
 person and project lookup, with no ingestion or index override. It is not a
 security sandbox. Agents must disclose stale evidence and keep identities separate.
 
+### Waiting on you
+
+`recall waiting` reads the last `--days` (default 7) of normalized chat days and
+asks notmuch about email, then lists each conversation whose latest message from
+someone else came after your last message, tapback or reaction:
+
+- One-to-one chats (`direct`) always count. Group chats count when a message names
+  you or replies to one of your messages (`mention`; Slack `<@you>`, Telegram
+  mentions and replies), or when someone answers a Slack thread you posted in
+  (`thread`).
+- Events tagged `automated` (Slack bots, Telegram bots and channels, short codes and
+  toll-free numbers) never count.
+- Email counts when it is in the inbox, addressed to you, not tagged `replied`, from
+  an address you have sent mail to, and has no `List-Unsubscribe`, `List-Id`, bulk
+  `Precedence` or `Auto-Submitted` header. It is read live, not from Recall's copy.
+- `--json` gives one record per conversation with source, sender, time, text, the
+  number unanswered, normalized evidence and raw evidence, or the email Message-ID.
+
+The chat rule depends on the `from_me`, `direct`/`group`, `mention`, `reaction`,
+`acknowledged` and `automated` tags the normalizers write; days replayed before
+those tags existed are ignored until replayed again. Without `--include-root` it
+reads every replay in the `replays/` directory beside the archive.
+
 ## Identities and attachments
 
 Sync source identities before reviewing matches. Manual overrides belong in

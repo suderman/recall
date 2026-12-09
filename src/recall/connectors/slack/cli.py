@@ -111,6 +111,13 @@ def capture_slack(
                 include_archived=archived,
             )
 
+    # Waiting lists, journals and contacts name people through the archive's database;
+    # replays sync identities into a staging copy that is discarded.
+    for written in (
+        incremental_result.dates_written if incremental_result else [date] if date else []
+    ):
+        sync_slack_entities_for_date(paths, date=written)
+
     if incremental:
         assert incremental_result is not None
         typer.echo("mode=incremental")

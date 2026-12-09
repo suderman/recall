@@ -40,6 +40,9 @@ fi
 
 status=0
 mkdir -p "$home"
+# recall-refresh shares this lock; wait for a running refresh rather than overlap it.
+exec 9>"$home/update.lock"
+flock 9
 trap 'rc=$?; printf "%s exit=%s days=%s\n" "$(date -Is)" "$rc" "${days[*]:--}" >>"$home/nightly.log"' EXIT
 
 june_pick=0
