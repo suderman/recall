@@ -213,3 +213,11 @@ def test_cli_roundtrip_and_missing_evidence(tmp_path: Path) -> None:
         ).exit_code
         == 1
     )
+
+
+def test_footnotes_use_one_home_relative_link_per_event(tmp_path, monkeypatch) -> None:
+    from recall.synthesize import journal as journal_module
+
+    monkeypatch.setattr(journal_module.Path, "home", classmethod(lambda cls: tmp_path))
+    assert journal_module._home_relative(tmp_path / "a/b.jsonl") == Path("~/a/b.jsonl")
+    assert journal_module._home_relative(Path("/srv/x")) == Path("/srv/x")

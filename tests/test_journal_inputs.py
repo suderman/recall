@@ -77,7 +77,6 @@ def test_ordered_overlays_freeze_physical_origins_and_raw_links(tmp_path: Path) 
         paths, packet_dir=packet, body="Prepared.[fn:evt_mail]", model="test"
     )
     content = revision.read_text()
-    assert f"{source}::3" in content
     assert str(later.root / relative_raw) in content
     assert str(first.root / relative_raw) not in content
     assert [snapshot(root) for root in (first, later)] == included_before

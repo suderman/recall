@@ -83,6 +83,14 @@ def _json(value: Any) -> str:
     return json.dumps(value, ensure_ascii=True, sort_keys=True) + "\n"
 
 
+def _home_relative(path: Path) -> Path:
+    """Write links under the home directory as ~/..., which Emacs expands on any host."""
+    try:
+        return Path("~") / Path(path).relative_to(Path.home())
+    except ValueError:
+        return Path(path)
+
+
 def _sha(content: str) -> str:
     return hashlib.sha256(content.encode()).hexdigest()
 
@@ -695,46 +703,35 @@ def save_journal(
         lines.append(_literal("Incomplete or unverified coverage: " + ", ".join(gaps)).rstrip())
     lines.append("Scheduled events do not prove attendance; missing capture is not a quiet day.")
     for footnote, group in enumerate(citation_groups, 1):
-        for position, identity in enumerate(group):
+        # One short link per event: the original evidence when it resolves, else the
+        # frozen packet line. Problems stay visible as literal lines after the footnote.
+        links: list[str] = []
+        problems: list[str] = []
+        for identity in group:
             number, row = indexed[identity]
             stamp = event_datetime(row["timestamp"]).astimezone(ZoneInfo(packet["timezone"]))
-            label = (
-                (row["source"] if row["source"] in SOURCES else "Event") + " " + stamp.isoformat()
-            )
-            prefix = f"\n[fn:{footnote}] " if position == 0 else ""
-            lines.append(prefix + _file_link(packet_dir / "events.jsonl", label, number))
+            label = (row["source"] if row["source"] in SOURCES else "event") + " "
+            label += f"{stamp:%H:%M}" if stamp.date() == calendar_day else f"{stamp:%Y-%m-%d %H:%M}"
+            target, target_line = packet_dir / "events.jsonl", number
             origin = packet.get("event_origins", {}).get(identity, {})
             if origin:
                 physical, error = normalized_citation(
                     Path(origin["normalized_path"]), origin["line"], row
                 )
                 if error:
-                    lines.append(
-                        _literal(f"Unresolved normalized citation: {error} at {physical}").rstrip()
-                    )
-                else:
-                    lines.append(_file_link(physical, "Normalized evidence", origin["line"]))
+                    problems.append(f"Unresolved normalized citation: {error} at {physical}")
             reference = row.get("raw_ref")
-            if reference:
-                raw = reference["path"]
-                if raw.startswith("local:"):
-                    lines.append(_literal(raw + " " + _json(reference["locator"]).strip()).rstrip())
-                else:
-                    normalized = origin.get("normalized_path", packet["normalized_path"])
-                    original, error = raw_reference(row, Path(normalized))
-                    if error:
-                        lines.append(
-                            _literal(f"Unresolved raw citation: {error} at {original}").rstrip()
-                        )
-                    elif original is not None:
-                        line = reference["locator"].get("line")
-                        lines.append(
-                            _file_link(
-                                original,
-                                "Original evidence",
-                                line if type(line) is int and line > 0 else None,
-                            )
-                        )
+            if reference and not reference["path"].startswith("local:"):
+                normalized = origin.get("normalized_path", packet["normalized_path"])
+                original, error = raw_reference(row, Path(normalized))
+                if error:
+                    problems.append(f"Unresolved raw citation: {error} at {original}")
+                elif original is not None:
+                    line = reference["locator"].get("line")
+                    target, target_line = original, line if type(line) is int and line > 0 else None
+            links.append(_file_link(_home_relative(target), label, target_line))
+        lines.append(f"\n[fn:{footnote}] " + " ".join(links))
+        lines.extend(_literal(problem).rstrip() for problem in problems)
     rendered = "\n".join(lines) + "\n"
     record = _json(
         {
