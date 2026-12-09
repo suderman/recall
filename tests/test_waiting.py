@@ -134,6 +134,28 @@ def test_reply_tags_never_mark_jon_as_mentioning_himself():
     ]
 
 
+def test_a_note_to_self_is_not_waiting(tmp_path):
+    sent = _event(1, "bluebubbles", "self", 30, tags=["from_me", "direct"], text="buy milk")
+    # iMessage delivers a note to self twice: sent, and received from Jon's own handle.
+    received = _event(2, "bluebubbles", "self", 30, tags=["direct"], text="buy milk")
+    sent["sender_identity_id"] = received["sender_identity_id"] = "ident_me"
+    items = _waiting(
+        tmp_path,
+        [sent, received, _event(3, "bluebubbles", "sam", 20, tags=["direct"], sender="ident_me")],
+    )
+    # Only within its own conversation: elsewhere the same identity is not known to be Jon.
+    assert list(items) == [("bluebubbles", "Chat sam")]
+
+
+def test_telegram_service_notices_are_automated():
+    private = {"chat": {"type": {"@type": "chatTypePrivate"}}}
+    view = ("1", set(), set())
+    notice = {"chat_id": 777000, "is_outgoing": False, "sender_id": {"user_id": 777000}}
+    assert telegram_reply_tags(private, notice, {}, view) == ["direct", "automated"]
+    person = {**notice, "sender_id": {"user_id": 5}}
+    assert telegram_reply_tags(private, person, {}, view) == ["direct"]
+
+
 def test_telegram_reply_to_an_outgoing_message_is_a_mention():
     payload = {"chat": {"type": {"@type": "chatTypeBasicGroup"}}}
     message = {

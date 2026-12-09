@@ -486,6 +486,10 @@ def _self_view(rows: list[dict[str, Any]]) -> tuple[str | None, set[tuple[str, s
     return self_id, outgoing, usernames
 
 
+# Telegram's own account, which sends login codes and service notices.
+SERVICE_USER_ID = 777000
+
+
 def _reply_tags(
     payload: dict[str, Any],
     message: dict[str, Any],
@@ -524,7 +528,9 @@ def _reply_tags(
         from_me=bool(message.get("is_outgoing")),
         direct=kind in {"chatTypePrivate", "chatTypeSecret"},
         mention=mention,
-        automated=bot or bool(chat_type.get("is_channel")),
+        automated=bot
+        or bool(chat_type.get("is_channel"))
+        or str(sender.get("user_id")) == str(SERVICE_USER_ID),
     )
 
 

@@ -101,6 +101,33 @@ def test_replay_normalizes_messages_and_phone_identities(tmp_path):
     assert rows[0]["raw_ref"]["locator"]["message_id"] == "m1"
 
 
+def test_messages_from_the_account_owner_are_from_me_without_the_flag(tmp_path):
+    # gmcli can leave is_from_me at 0 on the owner's own messages; the sender still says so.
+    store = _store(tmp_path)
+    with sqlite3.connect(store / "gmcli.db") as db:
+        db.execute(
+            "INSERT INTO messages (message_id, conversation_id, sender_id, body, timestamp_ms,"
+            " status, is_from_me, updated_at)"
+            " VALUES ('m3', 'c1', 'me', 'On my way', ?, 206, 0, 30)",
+            (SECOND,),
+        )
+    inputs = RecallPaths.from_root(tmp_path / "archive")
+    capture_gmessages(inputs, store=store)
+    output = RecallPaths.from_root(tmp_path / "replay")
+    replay.rebuild_range(
+        inputs,
+        output,
+        first="2026-03-31",
+        last="2026-03-31",
+        sources=["gmessages"],
+        timezone_name="America/Edmonton",
+    )
+    rows = read_jsonl(output.normalized_event_path("2026-03-31"))
+    assert [row["text"] for row in rows] == ["Pick up at six?", "On my way"]
+    assert rows[1]["tags"] == ["message", "gmessages", "from_me", "direct"]
+    assert rows[0]["tags"] == ["message", "gmessages", "direct"]
+
+
 def test_capture_command_records_people_in_the_archive(tmp_path):
     from typer.testing import CliRunner
 

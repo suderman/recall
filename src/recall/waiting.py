@@ -210,10 +210,18 @@ def chat_waiting(
             ),
             default=-1,
         )
+        # Whoever has written as the author here is the author, as in a note to self,
+        # whose received copy arrives untagged beside the sent one.
+        mine = {
+            item.event.get("sender_identity_id")
+            for item, tags in zip(members, tags_of, strict=True)
+            if FROM_ME in tags
+        } - {None}
         pending = [
             item
             for item, tags in zip(members[answered + 1 :], tags_of[answered + 1 :], strict=True)
             if not tags & {FROM_ME, REACTION, AUTOMATED}
+            and item.event.get("sender_identity_id") not in mine
             and since <= _instant(item.event["timestamp"]) <= until
         ]
         if not pending:

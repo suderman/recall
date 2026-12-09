@@ -68,8 +68,14 @@ def _participants(row: dict[str, Any]) -> list[dict[str, Any]]:
     return people
 
 
+def _from_me(row: dict[str, Any]) -> bool:
+    # gmcli leaves is_from_me at 0 on some of the author's own messages, such as ones
+    # sent from another device, while still naming the sender as the account's own.
+    return bool(row["message"].get("is_from_me")) or bool((row.get("sender") or {}).get("is_me"))
+
+
 def _sender(row: dict[str, Any]) -> dict[str, Any] | None:
-    if row["message"].get("is_from_me"):
+    if _from_me(row):
         return next((p for p in _participants(row) if p.get("is_me")), row.get("sender"))
     return row.get("sender")
 
@@ -88,7 +94,7 @@ def _reply_tags(row: dict[str, Any]) -> list[str]:
     )
     sender = _sender(row) or {}
     return reply_tags(
-        from_me=bool(message.get("is_from_me")),
+        from_me=_from_me(row),
         direct=not conversation.get("is_group"),
         acknowledged=reacted,
         automated=automated_number(str(sender.get("e164") or sender.get("formatted_number") or "")),
