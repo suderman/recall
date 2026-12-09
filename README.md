@@ -98,6 +98,8 @@ codes and toll-free numbers never wait on you. Chats come from the replays besid
 the archive (or `--include-root`). Email is asked of notmuch at run time: inbox mail
 to you, not tagged `replied`, from someone you have written to, and not a mailing
 list. Recall keeps no read state, so this is unanswered rather than unread.
+Whether a last message needs an answer is left to the reader: `--json` includes each
+conversation's last few messages, yours included, for an agent to judge.
 [`examples/refresh.sh`](examples/refresh.sh), packaged as `recall-refresh`, keeps
 chats current between nightly runs; see [the nightly loop](#nightly-loop).
 

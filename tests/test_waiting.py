@@ -205,3 +205,74 @@ def test_email_waits_for_people_jon_has_written_to(tmp_path):
     items = email_waiting(since=SINCE, runner=runner)
     assert [item.message_id for item in items] == ["waiting"]
     assert "From Ariel" in render_waiting(items, since=SINCE)
+
+
+def test_context_shows_the_exchange_including_jon(tmp_path):
+    events = [
+        _event(1, "telegram", "a", 50, tags=["direct"], text="Can you call the dentist?"),
+        _event(2, "telegram", "a", 40, tags=["from_me", "direct"], text="Done, booked Friday"),
+        _event(3, "telegram", "a", 30, tags=["direct"], text="Thanks!"),
+    ]
+    paths = _root(tmp_path, events)
+    [item] = chat_waiting([paths], people=None, since=SINCE, until=NOW, context=2)
+    assert item.first_unanswered == events[2]["timestamp"]
+    assert [(entry["sender"], entry["text"]) for entry in item.context] == [
+        ("me", "Done, booked Friday"),
+        ("ident_x", "Thanks!"),
+    ]
+    [bare] = chat_waiting([paths], people=None, since=SINCE, until=NOW, context=0)
+    assert bare.context == []
+
+
+def test_email_context_keeps_new_text_and_drops_the_quote():
+    from recall.waiting import _email_text
+
+    shown = [
+        [
+            [
+                {
+                    "id": "m1",
+                    "body": [
+                        {
+                            "content-type": "multipart/alternative",
+                            "content": [
+                                {
+                                    "content-type": "text/plain",
+                                    "content": (
+                                        "Sounds good, see you Friday.\n\n"
+                                        "On Tue, Jon wrote:\n> Lunch Friday?\n"
+                                    ),
+                                },
+                                {"content-type": "text/html", "content": "<p>ignored</p>"},
+                            ],
+                        }
+                    ],
+                },
+                [],
+            ]
+        ]
+    ]
+    assert _email_text(lambda arguments: json.dumps(shown), "m1") == (
+        "Sounds good, see you Friday."
+    )
+
+
+@pytest.mark.parametrize(
+    "quote",
+    [
+        "On Tue, Dec 8, 2026 at 3:22 PM Angie Lang <\nangie@example.com> wrote:\n> earlier",
+        "________________________________\nFrom: Angie Lang\nSent: Tuesday",
+        "-----Original Message-----\nFrom: Angie",
+    ],
+)
+def test_email_text_stops_at_each_quote_style(quote):
+    from recall.waiting import _email_text
+
+    message = {
+        "id": "m2",
+        "body": [{"content-type": "text/plain", "content": f"Works for me.\n\n{quote}\n"}],
+    }
+    # notmuch would also return other thread messages; only the asked-for one is read.
+    other = {"id": "m1", "body": [{"content-type": "text/plain", "content": "First message"}]}
+    shown = [[[other, [[message, []]]]]]
+    assert _email_text(lambda arguments: json.dumps(shown), "m2") == "Works for me."

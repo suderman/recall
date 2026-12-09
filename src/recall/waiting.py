@@ -12,7 +12,7 @@ import re
 import sqlite3
 from collections import defaultdict
 from collections.abc import Callable, Iterable
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from datetime import date, datetime, timedelta, timezone
 from email.parser import BytesHeaderParser
 from email.utils import getaddresses, parseaddr
@@ -43,6 +43,10 @@ SOURCE_NAMES = {
     "email": "Email",
 }
 TEXT_SHOWN = 200
+CONTEXT_TEXT = 500
+CONTEXT_MESSAGES = 5
+# Context may reach back before the window, to show what the author last said.
+CONTEXT_DAYS = 3
 
 
 @dataclass(frozen=True, slots=True)
@@ -56,9 +60,14 @@ class WaitingItem:
     timestamp: str
     text: str
     unanswered: int
+    # When the oldest unanswered message arrived.
+    first_unanswered: str = ""
     evidence: str | None = None
     original: str | None = None
     message_id: str | None = None
+    # The conversation's last messages, the author's included, oldest first, so a
+    # reader can judge whether the last word needs an answer.
+    context: list[dict[str, Any]] = field(default_factory=list)
 
     def to_record(self) -> dict[str, Any]:
         return asdict(self)
@@ -138,19 +147,30 @@ class _Names:
 SLACK_MENTION = re.compile(r"<@([A-Z0-9]+)(?:\|[^>]*)?>")
 
 
-def _readable(event: dict[str, Any], names: _Names) -> str:
+def _readable(event: dict[str, Any], names: _Names, limit: int = TEXT_SHOWN) -> str:
     text = str(event.get("text") or "")
     if event["source"] == "slack":
         text = SLACK_MENTION.sub(
             lambda m: "@" + names(f"ident_slack_{m.group(1)}", m.group(1)), text
         )
-    return " ".join(text.split())[:TEXT_SHOWN]
+    return " ".join(text.split())[:limit]
 
 
 def _label(event: dict[str, Any], sender: str, direct: bool) -> str:
     label = str(event.get("conversation_label") or "")
     opaque = not label or label == event.get("conversation_id") or ";" in label
     return sender if direct and opaque else label or str(event.get("conversation_id") or "")
+
+
+def _context_entry(event: dict[str, Any], names: _Names, tags: set[str]) -> dict[str, Any]:
+    from_me = FROM_ME in tags
+    return {
+        "sender": "me" if from_me else names(event.get("sender_identity_id"), "unknown sender"),
+        "from_me": from_me,
+        "timestamp": event["timestamp"],
+        "text": " ".join(_readable(event, names, limit=CONTEXT_TEXT).split()),
+        "reaction": REACTION in tags,
+    }
 
 
 def chat_waiting(
@@ -160,14 +180,15 @@ def chat_waiting(
     since: datetime,
     until: datetime | None = None,
     sources: Iterable[str] = CHAT_SOURCES,
+    context: int = CONTEXT_MESSAGES,
 ) -> list[WaitingItem]:
     until = until or datetime.now(timezone.utc)
     wanted = set(sources)
-    # Day files are local dates; read one day either side and filter on the instant.
+    # Day files are local dates; read a day past each end and filter on the instant.
     located = [
         item
         for item in _load_events(
-            roots, since.date() - timedelta(days=1), until.date() + timedelta(days=1)
+            roots, since.date() - timedelta(days=CONTEXT_DAYS), until.date() + timedelta(days=1)
         )
         if item.event["source"] in wanted
     ]
@@ -220,8 +241,15 @@ def chat_waiting(
                 timestamp=event["timestamp"],
                 text=_readable(event, names),
                 unanswered=len(pending),
+                first_unanswered=pending[0].event["timestamp"],
                 evidence=f"{latest.path}:{latest.line}",
                 original=str(original) if original else None,
+                context=[
+                    _context_entry(item.event, names, tags)
+                    for item, tags in list(zip(members, tags_of, strict=True))[-context:]
+                ]
+                if context
+                else [],
             )
         )
     return items
@@ -253,6 +281,11 @@ def _flatten(node: Any) -> Iterable[dict[str, Any]]:
 BULK_PRECEDENCE = {"bulk", "list", "junk"}
 
 
+def _email_time(message: dict[str, Any]) -> str:
+    stamp = datetime.fromtimestamp(int(message.get("timestamp") or 0), tz=timezone.utc)
+    return stamp.isoformat().replace("+00:00", "Z")
+
+
 def _bulk(message: dict[str, Any]) -> bool:
     """Newsletters and machine mail mark themselves in headers notmuch does not return."""
     filenames = message.get("filename") or []
@@ -271,10 +304,63 @@ def _bulk(message: dict[str, Any]) -> bool:
     return False
 
 
+# Where a reply's own text ends and the quoted thread begins.
+QUOTE_START = re.compile(
+    r"^(On .+wrote:|-{2,} ?Original Message ?-{2,}|_{10,}|From: .+|--\s?)$", re.IGNORECASE
+)
+
+
+def _plain_parts(part: Any) -> Iterable[str]:
+    if isinstance(part, list):
+        for child in part:
+            yield from _plain_parts(child)
+    elif isinstance(part, dict):
+        content = part.get("content")
+        if part.get("content-type") == "text/plain" and isinstance(content, str):
+            yield content
+        elif isinstance(content, list):
+            yield from _plain_parts(content)
+
+
+def _email_text(runner: NotmuchRunner, message_id: str) -> str:
+    """The new text of one message: plain parts, without the quoted thread below it."""
+    shown = json.loads(
+        runner(
+            [
+                "notmuch",
+                "show",
+                "--format=json",
+                "--body=true",
+                "--entire-thread=false",
+                f"id:{message_id}",
+            ]
+        )
+        or "[]"
+    )
+    message = next(
+        (item for item in _flatten(shown) if "body" in item and item.get("id") == message_id),
+        None,
+    )
+    lines: list[str] = []
+    for text in _plain_parts(message.get("body") if message else []):
+        raw = text.splitlines()
+        for index, line in enumerate(raw):
+            # Mail clients wrap a long "On ..., Name <address> wrote:" over two lines.
+            joined = f"{line.strip()} {raw[index + 1].strip()}" if index + 1 < len(raw) else ""
+            if QUOTE_START.match(line.strip()) or (
+                line.startswith("On ") and joined.endswith("wrote:")
+            ):
+                break
+            if not line.startswith(">"):
+                lines.append(line)
+    return " ".join(" ".join(lines).split())[:CONTEXT_TEXT]
+
+
 def email_waiting(
     *,
     since: datetime,
     runner: NotmuchRunner = run_notmuch_command,
+    context: int = CONTEXT_MESSAGES,
 ) -> list[WaitingItem]:
     """Inbox mail sent to the author, from someone the author has written to, still unanswered."""
     mine = _own_addresses(runner)
@@ -340,12 +426,25 @@ def email_waiting(
                 direct=len(recipients - mine) == 0,
                 reason="direct",
                 sender=name or address,
-                timestamp=datetime.fromtimestamp(int(latest["timestamp"]), tz=timezone.utc)
-                .isoformat()
-                .replace("+00:00", "Z"),
+                timestamp=_email_time(latest),
                 text="",
                 unanswered=len(pending),
+                first_unanswered=_email_time(pending[0]),
                 message_id=str(latest.get("id") or "") or None,
+                context=[
+                    {
+                        "sender": "me"
+                        if sender(message)[1] in mine
+                        else sender(message)[0] or sender(message)[1],
+                        "from_me": sender(message)[1] in mine,
+                        "timestamp": _email_time(message),
+                        "text": _email_text(runner, str(message["id"])),
+                        "reaction": False,
+                    }
+                    for message in messages[-context:]
+                ]
+                if context
+                else [],
             )
         )
     return items
@@ -358,11 +457,14 @@ def waiting(
     since: datetime,
     sources: Iterable[str] = SOURCES,
     email_runner: NotmuchRunner = run_notmuch_command,
+    context: int = CONTEXT_MESSAGES,
 ) -> list[WaitingItem]:
     wanted = set(sources)
-    items = chat_waiting(roots, people=people, since=since, sources=wanted & set(CHAT_SOURCES))
+    items = chat_waiting(
+        roots, people=people, since=since, sources=wanted & set(CHAT_SOURCES), context=context
+    )
     if "email" in wanted:
-        items.extend(email_waiting(since=since, runner=email_runner))
+        items.extend(email_waiting(since=since, runner=email_runner, context=context))
     return sorted(items, key=lambda item: _instant(item.timestamp), reverse=True)
 
 

@@ -282,7 +282,14 @@ someone else came after your last message, tapback or reaction:
   an address you have sent mail to, and has no `List-Unsubscribe`, `List-Id`, bulk
   `Precedence` or `Auto-Submitted` header. It is read live, not from Recall's copy.
 - `--json` gives one record per conversation with source, sender, time, text, the
-  number unanswered, normalized evidence and raw evidence, or the email Message-ID.
+  number unanswered and when the first arrived (`first_unanswered`), normalized and
+  raw evidence or the email Message-ID, and `context`: the last `--context` messages
+  (default 5), yours included, oldest first. Email context is each message's own
+  plain text with the quoted thread cut off.
+
+The rule is mechanical: someone else spoke last. Whether that needs an answer, or
+was a natural last word like "Thanks!", is left to the reader; the context is there
+so an agent such as June can judge from the exchange rather than one line.
 
 The chat rule depends on the `from_me`, `direct`/`group`, `mention`, `reaction`,
 `acknowledged` and `automated` tags the normalizers write; days replayed before

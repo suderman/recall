@@ -28,6 +28,9 @@ def waiting_command(
         None, "--source", help=f"Limit to these sources: {', '.join(SOURCES)}."
     ),
     as_json: bool = typer.Option(False, "--json"),
+    context: int = typer.Option(
+        5, "--context", min=0, help="Recent messages per conversation in --json, yours included."
+    ),
 ) -> None:
     """List conversations where someone else spoke last and you have not answered.
 
@@ -35,6 +38,9 @@ def waiting_command(
     you were mentioned, replied to, or someone answered a Slack thread you posted in.
     Email comes live from notmuch: inbox mail to you, unanswered, from someone you have
     written to before. Writing, a tapback or a reaction counts as answering.
+
+    The rule is mechanical: someone else spoke last. Whether that needs a reply is
+    the reader's call, so --json includes each conversation's last messages.
     """
     archive = resolve_root(root)
     roots = [archive, *(include_root or default_replays(archive))]
@@ -48,6 +54,7 @@ def waiting_command(
             people=RecallPaths.from_root(archive),
             since=since,
             sources=sources or SOURCES,
+            context=context if as_json else 0,
         )
     except NotmuchCommandError as exc:
         raise typer.BadParameter(f"{exc}; pass --source to skip email") from exc
