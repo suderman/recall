@@ -211,7 +211,7 @@ def test_results_show_each_person_by_a_few_readable_labels(tmp_path: Path) -> No
         db.execute("INSERT INTO identities VALUES('telegram_1','118682632','Email')")
         db.executemany(
             "INSERT INTO identity_aliases VALUES('telegram_1',?)",
-            [("@ness",), ("Janessa Suderman",)],
+            [("@ness",), ("Janessa Suderman",), ("U024FEL01",)],
         )
     # Bulk mail: the shop has no stored identity, so its name comes from the header.
     receipt = event("receipt", text="Your reader has shipped")
@@ -233,12 +233,12 @@ def test_results_show_each_person_by_a_few_readable_labels(tmp_path: Path) -> No
     people = by_name[0]["people"]
     assert [person["role"] for person in people] == ["sender", "participant"]
     assert people[0]["labels"] == ["Shop Orders", "orders@shop.example"]
-    # The query match leads, then the message's own name for that address.
-    assert people[1]["labels"] == ["Jonathan", "Jon"]
+    # The message's own name for that address, not one matched from years of mail.
+    assert people[1]["labels"] == ["Jon", "me@example.com"]
     assert "Email" not in json.dumps(people)
 
     text = render_results(by_name)
-    assert "People: from Shop Orders / orders@shop.example; Jonathan / Jon" in text
+    assert "People: from Shop Orders / orders@shop.example; Jon / me@example.com" in text
     assert "Asbestos" not in text
 
     # Chat: a name, then the username; the numeric ID is last.

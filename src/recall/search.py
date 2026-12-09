@@ -442,6 +442,8 @@ GENERIC_LABEL_IDENTITIES = 25
 LABELS_SHOWN = 2
 PEOPLE_SHOWN = 6
 HANDLE = re.compile(r"^\S+@\S+$|^\+\d{7,}$|^@\w+$")
+# Opaque source IDs: Telegram's numbers, Slack's U024FEL01.
+SOURCE_ID = re.compile(r"^\d+$|^(?=[A-Z0-9]*\d)[A-Z0-9]{6,}$")
 
 
 def _header_labels(event: dict[str, Any]) -> dict[str, list[str]]:
@@ -464,9 +466,10 @@ def _people(
 ) -> list[dict[str, Any]]:
     """Each identity on the event, sender first, with the few labels worth reading.
 
-    Email takes names from the message's own headers. Other labels rank query
-    matches, then names, then addresses, phones and usernames, then bare IDs.
-    Every label stays searchable in the index.
+    Email takes names only from the message's own headers: a shared sender such
+    as a payment notifier collects other people's names over the years. Other
+    labels rank query matches, then names, then addresses, phones and usernames,
+    then opaque IDs. Every label stays searchable in the index.
     """
     sender = event.get("sender_identity_id")
     ordered = [sender] if sender else []
@@ -486,7 +489,7 @@ def _people(
         def rank(label: str) -> tuple[int, int, str]:
             if any(term in label.lower() for term in lowered):
                 tier = 0
-            elif label.isdigit():
+            elif SOURCE_ID.match(label):
                 tier = 3
             elif HANDLE.match(label):
                 tier = 2
@@ -494,9 +497,10 @@ def _people(
                 tier = 1
             return tier, len(label), label
 
-        matched = [label for label in sorted(stored, key=rank) if rank(label)[0] == 0]
-        own = headers.get(identity) or sorted(stored, key=rank)
-        labels = list(dict.fromkeys(matched + own))
+        if identity in headers:
+            labels = headers[identity]
+        else:
+            labels = sorted(stored, key=rank)
         people.append(
             {
                 "identity_id": identity,
