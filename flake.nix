@@ -51,8 +51,10 @@
               --prefix LD_LIBRARY_PATH : "${pkgs.lib.makeLibraryPath [ pkgs.tdlib ]}"
             # notmuch and khal come from the caller's PATH, matching the user's own config.
             install -Dm755 ${./examples/nightly.sh} "$out/bin/recall-nightly"
+            # Nix coreutils needs TZDIR; without it TZ=America/Edmonton silently means UTC.
             wrapProgram "$out/bin/recall-nightly" \
-              --prefix PATH : "$out/bin:${pkgs.lib.makeBinPath [ pkgs.coreutils ]}"
+              --prefix PATH : "$out/bin:${pkgs.lib.makeBinPath [ pkgs.coreutils ]}" \
+              --set-default TZDIR "${pkgs.tzdata}/share/zoneinfo"
           '';
           meta = {
             description = "Recall command-line interface";

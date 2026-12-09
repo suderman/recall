@@ -1,14 +1,20 @@
 #!/usr/bin/env bash
-# Nightly Recall loop: capture, replay, index, then draft yesterday's journal.
+# Nightly Recall loop: capture, replay, index, then write every missing journal day.
 #
 # Layout under RECALL_HOME (default $XDG_DATA_HOME/recall):
 #   archive/          main archive: raw captures, identities, source config
 #   bluebubbles/      optional BlueBubbles receiver root (capture spool)
 #   replays/<name>/   rebuilt normalized days; every one is indexed
+#   nightly.log       one line per run, kept across reboots
+#
+# With no arguments it journals each of the last RECALL_CATCHUP_DAYS days (default 7)
+# that has no entry yet, so a missed or failed night heals on the next run. Pass
+# YYYY-MM-DD arguments to journal exactly those days instead.
 #
 # Journal generation sends the selected evidence to the configured model. The
-# runner needs that provider's environment, for example
-# EnvironmentFile=%h/.pi/agent/.env, plus RECALL_NODE_EXECUTABLE and RECALL_PI_SDK.
+# runner needs RECALL_NODE_EXECUTABLE and RECALL_PI_SDK, and a Pi agent directory
+# with credentials. When PI_CODING_AGENT_DIR is unset and June is installed, the
+# loop uses the Pi login June picks.
 set -euo pipefail
 
 home=${RECALL_HOME:-${XDG_DATA_HOME:-$HOME/.local/share}/recall}
@@ -17,28 +23,60 @@ tz=${RECALL_TIMEZONE:-America/Edmonton}
 author=${RECALL_AUTHOR:?Set RECALL_AUTHOR to the journal author name}
 # The real journal. Entries are written once; edited entries are never overwritten.
 output=${RECALL_JOURNAL_OUTPUT:-$HOME/org/journal}
-day=${1:-$(TZ=$tz date -d yesterday +%F)}
+catchup=${RECALL_CATCHUP_DAYS:-7}
 today=$(TZ=$tz date +%F)
 
+days=()
+if (($#)); then
+  days=("$@")
+else
+  for ((i = catchup; i >= 1; i--)); do
+    day=$(TZ=$tz date -d "$today -$i day" +%F)
+    [[ -e $output/${day:0:4}/${day:5:2}/$day.org ]] || days+=("$day")
+  done
+fi
+
+status=0
+mkdir -p "$home"
+trap 'rc=$?; printf "%s exit=%s days=%s\n" "$(date -Is)" "$rc" "${days[*]:--}" >>"$home/nightly.log"' EXIT
+
+if [[ -z ${PI_CODING_AGENT_DIR-} ]] && command -v june >/dev/null; then
+  if slot=$(june accounts pick pi 2>/dev/null); then
+    export PI_CODING_AGENT_DIR=$HOME/.local/state/june/accounts/$slot
+  fi
+fi
+
 # Continue from saved evidence after a capture failure, but fail the service
-# after publication so its failure alert still reaches the author.
-capture_status=0
+# at the end so its failure alert still reaches the author.
 if [[ -f $archive/config/sources/slack.toml ]]; then
   if ! recall capture slack --root "$archive" --incremental; then
-    capture_status=1
+    status=1
     echo "recall-nightly: Slack capture failed; continuing with saved evidence" >&2
   fi
 fi
 
-# Replay through today so late arrivals for the journal day are included.
+# Replay from the oldest journal day through today so late arrivals are included.
+# Journals need the local replay; the other steps only warn and fail the run at the end.
+first=${days[0]:-$today}
 recall rebuild --root "$archive" --output-root "$home/replays/local" \
-  --from "$day" --to "$today" --timezone "$tz" \
+  --from "$first" --to "$today" --timezone "$tz" \
   --source email --source calendar --source slack
 journal_roots=()
 if [[ -d $home/bluebubbles/data ]]; then
-  recall rebuild --root "$home/bluebubbles" --output-root "$home/replays/bluebubbles" \
-    --from "$day" --to "$today" --timezone "$tz" --source bluebubbles
+  if ! recall rebuild --root "$home/bluebubbles" --output-root "$home/replays/bluebubbles" \
+    --from "$first" --to "$today" --timezone "$tz" --source bluebubbles; then
+    status=1
+    echo "recall-nightly: BlueBubbles replay failed; using the saved replay" >&2
+  fi
   journal_roots+=(--include-root "$home/replays/bluebubbles")
+fi
+# Telegram is searchable but not journal input; see the standing journal policy.
+if [[ -f $archive/config/sources/telegram.toml ]]; then
+  if ! recall rebuild --root "$archive" --output-root "$home/replays/telegram" \
+    --from "$first" --to "$today" --timezone "$tz" --source telegram; then
+    status=1
+    echo "recall-nightly: Telegram replay failed" >&2
+  fi
 fi
 
 # Later include roots win identical event IDs; order by name for stability.
@@ -46,10 +84,19 @@ index_roots=()
 for replay in "$home"/replays/*/; do
   index_roots+=(--include-root "${replay%/}")
 done
-recall search index --root "$archive" "${index_roots[@]}"
+if ! recall search index --root "$archive" "${index_roots[@]}"; then
+  status=1
+  echo "recall-nightly: search index failed; the previous index stays" >&2
+fi
 
-recall journal build --root "$home/replays/local" "${journal_roots[@]}" \
-  --people-root "$archive" --from "$day" --to "$day" --timezone "$tz" \
-  --author "$author" --select default --output "$output"
+# One day per build, so one bad day does not block the others.
+for day in "${days[@]}"; do
+  if ! recall journal build --root "$home/replays/local" "${journal_roots[@]}" \
+    --people-root "$archive" --from "$day" --to "$day" --timezone "$tz" \
+    --author "$author" --select default --output "$output"; then
+    status=1
+    echo "recall-nightly: journal for $day failed" >&2
+  fi
+done
 
-exit "$capture_status"
+exit "$status"

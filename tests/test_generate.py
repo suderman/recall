@@ -32,7 +32,7 @@ def test_resume_regeneration_and_manual_edits(tmp_path: Path, monkeypatch) -> No
     )
     assert len(calls) == 1 and target.read_bytes() == old
     assert "evt_mail" in calls[0][0] and "evt_break" in calls[0][0]
-    assert calls[0][1] == "codex-lb/gpt-6.1-sol:medium"
+    assert calls[0][1] == "openai-codex/gpt-6.1-sol:medium"
     assert (
         generate.build_journals(
             paths, regenerate=True, **kwargs, **runner_config(paths.root.parent)

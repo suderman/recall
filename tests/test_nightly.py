@@ -1,8 +1,58 @@
 import os
 import subprocess
+from datetime import datetime, timedelta
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 import pytest
+
+SCRIPT = Path(__file__).parents[1] / "examples/nightly.sh"
+
+
+def _nightly(tmp_path, *days, failed_stage="", failed_day="", existing=()):
+    home = tmp_path / "recall"
+    config = home / "archive/config/sources"
+    config.mkdir(parents=True)
+    (config / "slack.toml").write_text("")
+    journal = tmp_path / "journal"
+    for day in existing:
+        entry = journal / day[:4] / day[5:7] / f"{day}.org"
+        entry.parent.mkdir(parents=True, exist_ok=True)
+        entry.write_text("")
+    commands = tmp_path / "commands"
+    binary = tmp_path / "bin"
+    binary.mkdir()
+    stub = binary / "recall"
+    stub.write_text(
+        "#!/usr/bin/env bash\n"
+        'echo "$*" >> "$COMMAND_LOG"\n'
+        'if [[ $1 == "$FAILED_STAGE" ]]; then exit 2; fi\n'
+        'if [[ $1 == journal && " $* " == *" --from $FAILED_DAY "* ]]; then exit 3; fi\n'
+    )
+    stub.chmod(0o700)
+    result = subprocess.run(
+        ["bash", str(SCRIPT), *days],
+        env={
+            **os.environ,
+            "PATH": f"{binary}:{os.environ['PATH']}",
+            "RECALL_HOME": str(home),
+            "RECALL_AUTHOR": "Jon Suderman",
+            "RECALL_JOURNAL_OUTPUT": str(journal),
+            "PI_CODING_AGENT_DIR": str(tmp_path / "pi"),
+            "COMMAND_LOG": str(commands),
+            "FAILED_STAGE": failed_stage,
+            "FAILED_DAY": failed_day or "none",
+        },
+        text=True,
+        capture_output=True,
+        check=False,
+    )
+    lines = commands.read_text().splitlines() if commands.exists() else []
+    return result, lines, (home / "nightly.log").read_text()
+
+
+def _journal_days(lines):
+    return [line.split("--from ")[1].split()[0] for line in lines if line.startswith("journal")]
 
 
 @pytest.mark.parametrize(
@@ -12,35 +62,42 @@ import pytest
 def test_nightly_reports_capture_failure_after_publication(
     tmp_path, failed_stage, expected_status, expected_last_command
 ):
-    home = tmp_path / "recall"
-    config = home / "archive/config/sources"
-    config.mkdir(parents=True)
-    (config / "slack.toml").write_text("")
-    commands = tmp_path / "commands"
-    binary = tmp_path / "bin"
-    binary.mkdir()
-    stub = binary / "recall"
-    stub.write_text(
-        "#!/usr/bin/env bash\n"
-        'echo "$1" >> "$COMMAND_LOG"\n'
-        'if [[ $1 == "$FAILED_STAGE" ]]; then exit 2; fi\n'
-    )
-    stub.chmod(0o700)
-    result = subprocess.run(
-        ["bash", str(Path(__file__).parents[1] / "examples/nightly.sh"), "2026-10-12"],
-        env={
-            **os.environ,
-            "PATH": f"{binary}:{os.environ['PATH']}",
-            "RECALL_HOME": str(home),
-            "RECALL_AUTHOR": "Jon Suderman",
-            "RECALL_JOURNAL_OUTPUT": str(tmp_path / "journal"),
-            "COMMAND_LOG": str(commands),
-            "FAILED_STAGE": failed_stage,
-        },
-        text=True,
-        capture_output=True,
-        check=False,
-    )
+    result, lines, log = _nightly(tmp_path, "2026-10-12", failed_stage=failed_stage)
     assert result.returncode == expected_status, result.stderr
-    assert commands.read_text().splitlines()[-1] == expected_last_command
+    assert lines[-1].split()[0] == expected_last_command
     assert ("Slack capture failed" in result.stderr) == (failed_stage == "capture")
+    assert f"exit={expected_status} days=2026-10-12" in log
+
+
+def test_nightly_catches_up_only_missing_recent_days(tmp_path):
+    today = datetime.now(ZoneInfo("America/Edmonton")).date()
+    recent = [(today - timedelta(days=i)).isoformat() for i in range(7, 0, -1)]
+    result, lines, _ = _nightly(tmp_path, existing=recent[2:5])
+    assert result.returncode == 0, result.stderr
+    assert _journal_days(lines) == recent[:2] + recent[5:]
+    rebuild = next(line for line in lines if line.startswith("rebuild"))
+    assert f"--from {recent[0]} --to {today.isoformat()}" in rebuild
+
+
+def test_nightly_with_nothing_missing_still_refreshes_search(tmp_path):
+    today = datetime.now(ZoneInfo("America/Edmonton")).date()
+    recent = [(today - timedelta(days=i)).isoformat() for i in range(7, 0, -1)]
+    result, lines, log = _nightly(tmp_path, existing=recent)
+    assert result.returncode == 0, result.stderr
+    assert _journal_days(lines) == []
+    assert any(line.startswith("search index") for line in lines)
+    assert "days=-" in log
+
+
+def test_one_failed_day_does_not_block_the_rest(tmp_path):
+    result, lines, _ = _nightly(tmp_path, "2026-10-11", "2026-10-12", failed_day="2026-10-11")
+    assert result.returncode == 1
+    assert _journal_days(lines) == ["2026-10-11", "2026-10-12"]
+    assert "journal for 2026-10-11 failed" in result.stderr
+
+
+def test_search_index_failure_still_writes_journals(tmp_path):
+    result, lines, _ = _nightly(tmp_path, "2026-10-12", failed_stage="search")
+    assert result.returncode == 1
+    assert _journal_days(lines) == ["2026-10-12"]
+    assert "search index failed" in result.stderr
