@@ -70,13 +70,13 @@ if [[ -d $home/bluebubbles/data ]]; then
   fi
   journal_roots+=(--include-root "$home/replays/bluebubbles")
 fi
-# Telegram is searchable but not journal input; see the standing journal policy.
 if [[ -f $archive/config/sources/telegram.toml ]]; then
   if ! recall rebuild --root "$archive" --output-root "$home/replays/telegram" \
     --from "$first" --to "$today" --timezone "$tz" --source telegram; then
     status=1
-    echo "recall-nightly: Telegram replay failed" >&2
+    echo "recall-nightly: Telegram replay failed; using the saved replay" >&2
   fi
+  journal_roots+=(--include-root "$home/replays/telegram")
 fi
 
 # Later include roots win identical event IDs; order by name for stability.

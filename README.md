@@ -124,7 +124,8 @@ request. See [journals](docs/usage.md#journals).
 2. Replay local mail, calendar, Slack, any BlueBubbles spool and any Telegram
    capture from the oldest journal day through today.
 3. Rebuild search over the archive and every `replays/*` root.
-4. Write a journal entry, with `--select default`, for each of the last seven days
+4. Write a journal entry from mail, calendar, Slack, iMessage and Telegram, with
+   `--select default`, for each of the last seven days
    (`RECALL_CATCHUP_DAYS`) that has none yet. A missed or failed night heals on the
    next run. `recall-nightly DAY...` journals exactly those days instead.
 

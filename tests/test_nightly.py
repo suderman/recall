@@ -9,11 +9,12 @@ import pytest
 SCRIPT = Path(__file__).parents[1] / "examples/nightly.sh"
 
 
-def _nightly(tmp_path, *days, failed_stage="", failed_day="", existing=()):
+def _nightly(tmp_path, *days, failed_stage="", failed_day="", existing=(), sources=("slack",)):
     home = tmp_path / "recall"
     config = home / "archive/config/sources"
     config.mkdir(parents=True)
-    (config / "slack.toml").write_text("")
+    for source in sources:
+        (config / f"{source}.toml").write_text("")
     journal = tmp_path / "journal"
     for day in existing:
         entry = journal / day[:4] / day[5:7] / f"{day}.org"
@@ -101,3 +102,13 @@ def test_search_index_failure_still_writes_journals(tmp_path):
     assert result.returncode == 1
     assert _journal_days(lines) == ["2026-10-12"]
     assert "search index failed" in result.stderr
+
+
+@pytest.mark.parametrize("sources", [("slack",), ("slack", "telegram")])
+def test_telegram_replays_and_feeds_journals_only_when_configured(tmp_path, sources):
+    result, lines, _ = _nightly(tmp_path, "2026-10-12", sources=sources)
+    assert result.returncode == 0, result.stderr
+    journal = next(line for line in lines if line.startswith("journal"))
+    telegram = "telegram" in sources
+    assert ("replays/telegram" in journal) == telegram
+    assert any("--source telegram" in line for line in lines) == telegram
