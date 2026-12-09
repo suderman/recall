@@ -66,7 +66,7 @@ def test_selected_generation_freezes_view_and_reuses_identical_content(tmp_path,
     assert metadata["sha256"] == journal._sha(view.read_text())
     assert metadata["event_ids"] == ["evt_mail"]
     assert metadata["request_bytes"] == len(prompt.encode()) + len(generate.SYSTEM_PROMPT.encode())
-    assert metadata["max_request_bytes"] == 131072
+    assert metadata["max_request_bytes"] == 384 * 1024
     assert (revision.parent / "model-input.json").read_bytes() == view.read_bytes()
     assert "selected 1 of 2" in revision.read_text()
     assert "Full frozen packet contains" in revision.read_text()
@@ -290,7 +290,7 @@ def test_large_input_rejected_for_selected_and_full_packet_generation(tmp_path, 
     first = build(paths, view, output)
     before = Path(first["path"]).read_bytes()
     rows = read_jsonl(paths.normalized_event_path(DAY))
-    rows[0]["text"] = "Synthetic long evidence. " * 12000
+    rows[0]["text"] = "Synthetic long evidence. " * 20000
     write_jsonl(paths.normalized_event_path(DAY), rows)
     packet = journal.prepare_journal(paths, day=DAY, author="Example", timezone_name=TZ)
     content, _ = journal.model_input(packet, event_ids=["evt_mail"], max_bytes=1024 * 1024)

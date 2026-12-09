@@ -18,6 +18,7 @@ from recall.storage.locks import lock_nonblocking
 from recall.storage.paths import RecallPaths
 from recall.storage.references import resolve_reference
 from recall.synthesize.journal import (
+    DEFAULT_MAX_INPUT_BYTES,
     _load_packet,
     _read_model_input,
     _sha,
@@ -437,7 +438,7 @@ def build_journals(
     people_root: RecallPaths | None = None,
     input_view: Path | None = None,
     select: str | None = None,
-    max_input_bytes: int = 128 * 1024,
+    max_input_bytes: int = DEFAULT_MAX_INPUT_BYTES,
     node_executable: Path,
     pi_sdk: Path,
 ) -> list[dict[str, Any]]:

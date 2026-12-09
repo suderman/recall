@@ -73,7 +73,17 @@ def test_default_rule_drops_largest_email_first_to_fit_the_budget(tmp_path):
     assert journal.model_input(directory, event_ids=selected, max_bytes=full["bytes"] - 1)
 
 
-def test_default_rule_never_drops_non_email_to_fit(tmp_path):
+def test_default_rule_drops_non_email_only_after_all_email(tmp_path):
+    directory = packet(tmp_path)
+    _, only_break = journal.model_input(directory, event_ids=["evt_break"], max_bytes=10**9)
+
+    selected, omitted = default_selection(directory, max_bytes=only_break["bytes"])
+
+    assert selected == ["evt_break"]
+    assert {omitted[key] for key in ("evt_thread", "evt_reply", "evt_reset")} == {"over_budget"}
+
+
+def test_default_rule_fails_only_when_nothing_fits(tmp_path):
     directory = packet(tmp_path)
 
     with pytest.raises(ValueError, match="budget"):

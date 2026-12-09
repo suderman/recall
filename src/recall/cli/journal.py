@@ -20,6 +20,7 @@ from recall.synthesize.generate import (
     publish_journal,
 )
 from recall.synthesize.journal import (
+    DEFAULT_MAX_INPUT_BYTES,
     _load_packet,
     _write_once,
     inspect_packet,
@@ -43,7 +44,7 @@ def input_view(
     select: str | None = typer.Option(
         None, "--select", help=f"Named selection rule instead of --event: default ({RULE})."
     ),
-    max_bytes: int = typer.Option(128 * 1024, "--max-bytes", min=1),
+    max_bytes: int = typer.Option(DEFAULT_MAX_INPUT_BYTES, "--max-bytes", min=1),
     output: Path | None = typer.Option(
         None, "--output", help="Private JSON export; never overwrite edits."
     ),
@@ -109,10 +110,10 @@ def build(
         None, "--select", help=f"Apply a named selection rule to each day: default ({RULE})."
     ),
     max_input_bytes: int = typer.Option(
-        128 * 1024,
+        DEFAULT_MAX_INPUT_BYTES,
         "--max-input-bytes",
         min=1,
-        help="UTF-8 user plus system prompt budget (default 131072).",
+        help=f"UTF-8 user plus system prompt budget (default {DEFAULT_MAX_INPUT_BYTES}).",
     ),
     node_executable: Path = typer.Option(
         ...,

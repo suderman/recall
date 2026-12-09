@@ -78,6 +78,9 @@ Coverage and citation details will be added separately after the body.
 ** Input
 """
 
+# About 100k tokens: a full day of chat plus mail, well inside the model's context.
+DEFAULT_MAX_INPUT_BYTES = 384 * 1024
+
 
 def _json(value: Any) -> str:
     return json.dumps(value, ensure_ascii=True, sort_keys=True) + "\n"
@@ -361,7 +364,7 @@ def model_input(
     directory: Path,
     *,
     event_ids: list[str] | None = None,
-    max_bytes: int = 128 * 1024,
+    max_bytes: int = DEFAULT_MAX_INPUT_BYTES,
 ) -> tuple[str, dict[str, Any]]:
     """Preview a bounded snapshot; never truncate text or run generation."""
     if type(max_bytes) is not int or max_bytes < 1:

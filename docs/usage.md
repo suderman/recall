@@ -336,7 +336,7 @@ or `RECALL_JOURNAL_MODEL`.
 Tools, extensions, skills, project context and session persistence are disabled.
 Only journal instructions, evidence and explicitly selected people context enter
 the model request. Approve remote transmission first. Every generation checks its
-user-plus-system prompt byte budget, default 131,072, before runner startup.
+user-plus-system prompt byte budget, default 393,216, before runner startup.
 
 ```bash
 recall journal build --root /path/to/replay \
@@ -433,7 +433,7 @@ recall journal input-view --packet "$packet" \
   --event evt_example --event evt_other --output /path/to/private/view.json
 ```
 
-The default byte budget is 131,072 bytes for the encoded view. `--max-bytes` changes
+The default byte budget is 393,216 bytes for the encoded view. `--max-bytes` changes
 that explicit local preview budget; it is not a token estimate or model context
 limit. Over-budget views fail before export. No text is truncated. A large full
 day may still exceed the limit after removing transport fields.
@@ -451,7 +451,7 @@ makes selection explicit and lists every omitted event ID. Unknown or duplicate
 IDs fail. Omitted content must not be inferred. Review selection for factual gaps
 before any later generation.
 
-`--select default` applies the versioned `default-v2` rule instead of listing IDs:
+`--select default` applies the versioned `default-v3` rule instead of listing IDs:
 
 1. Drop any event whose text looks like a credential (`password: …`, API keys,
    Slack, GitHub, AWS or `sk-` tokens, private keys), with reason `credential_like`.
@@ -459,10 +459,12 @@ before any later generation.
 3. Drop email tagged `bulk`, `marketing`, `automated`, `transactional` or
    `empty_body`, using the first matching tag as the reason.
 4. While over budget, drop the largest remaining email.
+5. If it still does not fit, drop the largest remaining other events.
 
 The summary adds `selection.rule` and an `omitted` map of event ID to reason. Text
-is never truncated. Apart from credential-like text, non-email events are never
-dropped; if they alone exceed the budget, the command fails. The credential check
+is never truncated. Non-email events are dropped only after all email, with reason
+`over_budget`, so a busy chat day loses its largest messages instead of failing.
+The command fails only when no event fits. The credential check
 is a pattern screen, not a guarantee, and the rule does not judge third-party
 privacy in personal mail.
 
@@ -496,7 +498,7 @@ author, timezone and optional people root that produced the view's packet:
 recall journal build --root /path/to/replay \
   --from 2026-03-31 --to 2026-03-31 --author "Your name" \
   --timezone America/Edmonton --output /path/to/private/previews \
-  --input-view /path/to/private/view.json --max-input-bytes 131072
+  --input-view /path/to/private/view.json --max-input-bytes 393216
 ```
 
 The view must be an owner-only regular file in canonical exported form. Its
@@ -506,7 +508,7 @@ fail before runner startup. This mode also requires unchanged normalized/coverag
 inputs, any supplied people context and resolved citations. Use the documented
 relocation map when needed.
 
-The default generation budget is 131,072 bytes for the sum of the UTF-8 user and
+The default generation budget is 393,216 bytes for the sum of the UTF-8 user and
 system prompts, including the selected-input wrapper. `--max-input-bytes` changes
 that explicit budget. It is not a token limit, price estimate or measurement of
 provider framing. A view that fits preview's `--max-bytes` may still exceed the

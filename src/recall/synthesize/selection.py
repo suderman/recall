@@ -10,7 +10,7 @@ from pathlib import Path
 
 from recall.synthesize.journal import _load_packet, model_input
 
-RULE = "default-v2"
+RULE = "default-v3"
 # Checked in order; the first matching tag names the omission reason.
 DROPPED_EMAIL_TAGS = ("bulk", "marketing", "automated", "transactional", "empty_body")
 # Text that looks like a credential never leaves the machine, whatever its source.
@@ -31,10 +31,11 @@ def default_selection(
 ) -> tuple[list[str], dict[str, str]]:
     """Keep non-email evidence and personal mail; drop the largest mail first to fit.
 
-    Drops credential-like text from any source. Otherwise never drops non-email
-    events, and never truncates text. Raises when even the smallest selection
-    exceeds the budget. ``measure`` sizes the request actually sent; by default
-    that is the encoded view.
+    Drops credential-like text from any source and never truncates text. When the
+    remaining email is gone and the day still does not fit, drops the largest other
+    events, so a busy chat day degrades instead of failing. Raises only when no
+    selection fits. ``measure`` sizes the request actually sent; by default that is
+    the encoded view.
     """
     _, events = _load_packet(directory)
     omitted: dict[str, str] = {}
@@ -48,9 +49,15 @@ def default_selection(
             omitted[row["event_id"]] = f"email:{reason}"
         else:
             kept.append(row)
-    removable = sorted(
-        (row for row in kept if row["source"] == "email"),
-        key=lambda row: (len(json.dumps(row, ensure_ascii=False)), row["event_id"]),
+
+    def by_size(rows):
+        return sorted(
+            rows, key=lambda row: (len(json.dumps(row, ensure_ascii=False)), row["event_id"])
+        )
+
+    # Popped from the end: other sources go last, the largest email goes first.
+    removable = by_size(row for row in kept if row["source"] != "email") + by_size(
+        row for row in kept if row["source"] == "email"
     )
     while True:
         selected = [row["event_id"] for row in kept if row["event_id"] not in omitted]
@@ -58,8 +65,6 @@ def default_selection(
         size = summary["bytes"] if measure is None else measure(content)
         if size <= max_bytes:
             return selected, dict(sorted(omitted.items()))
-        if not removable:
-            raise ValueError(
-                f"{RULE} selection uses {size} bytes without email; budget is {max_bytes}"
-            )
+        if len(removable) < 2:
+            raise ValueError(f"{RULE} selection still uses {size} bytes; budget is {max_bytes}")
         omitted[removable.pop()["event_id"]] = "over_budget"
