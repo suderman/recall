@@ -74,8 +74,10 @@ normalized and raw citations; `--org` quotes snippets and links to evidence. Eac
 result shows up to six people (sender first) by two labels each. Labels shared by
 25 or more identities, such as "Email address", are kinds and are hidden.
 
-`search person` keeps identity candidates separate from unlinked name mentions,
-and `search project` never infers membership, completion or hours. Both report the
+`search person` lists identities resolved to a person of that name first, busiest
+first, then identities that only carry the name as an observed label, and keeps
+both apart from unlinked name mentions. `search project` never infers membership,
+completion or hours. Both report the
 indexed date range for each source. `search status` exits 1 when the index is
 stale against its inputs. An empty result means "not in the index", not "never
 happened".

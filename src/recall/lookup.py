@@ -108,13 +108,24 @@ def person(
         raise ValueError("Provide a name or --identity")
     scope = {"from": first, "to": last, "sources": sources or [], "recent_limit": limit}
     packet, labels = _start(index, "person", name, scope)
+    with closing(_read_only(index)) as db:
+        people = dict(db.execute("SELECT identity_id,name FROM identity_people"))
+        counts = dict(
+            db.execute("SELECT identity_id,count(*) FROM event_identities GROUP BY identity_id")
+        )
     if identity:
         identities = [identity] if identity in labels else []
     else:
         words = _words(name)
-        identities = sorted(
-            key for key, values in labels.items() if any(words <= _words(value) for value in values)
-        )
+        named = {key for key in labels if words <= _words(people.get(key, ""))}
+        identities = [
+            key
+            for key, values in labels.items()
+            if key in named or any(words <= _words(value) for value in values)
+        ]
+        # People Recall resolved to that name first, then the busiest identities. A label
+        # alone can be a form someone filled in with another person's address.
+        identities.sort(key=lambda key: (key not in named, -counts.get(key, 0), key))
     packet["matched_identities"] = len(identities)
     packet["ambiguous"] = len(identities) > 1
     # ponytail: cap broad names at 20 candidates; select an exact identity for more history.
@@ -127,6 +138,8 @@ def person(
         packet["candidates"].append(
             {
                 "identity_id": key,
+                "person": people.get(key),
+                "events": counts.get(key, 0),
                 "observed_labels": labels.get(key, []),
                 "first_captured": earliest[0] if earliest else None,
                 "last_captured": recent[0] if recent else None,
@@ -205,6 +218,9 @@ def render_packet(packet: dict, *, org: bool = False) -> str:
         if packet["kind"] == "person":
             lines.append(f"** Candidate {number}" if org else f"Candidate {number}")
             lines.append(_literal(item["identity_id"]).rstrip())
+            if item["person"]:
+                lines.append(_literal(f"Resolved person: {item['person']}").rstrip())
+            lines.append(_literal(f"Indexed events: {item['events']}").rstrip())
             lines.append(
                 _literal("Observed labels: " + ", ".join(item["observed_labels"])).rstrip()
             )

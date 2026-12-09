@@ -287,3 +287,52 @@ def test_corrupt_metadata_requests_rebuild(tmp_path: Path) -> None:
         db.execute("UPDATE metadata SET value='invalid' WHERE key='inputs'")
     with pytest.raises(ValueError, match="rebuild the index"):
         lookup.person(index, "Alex")
+
+
+def test_person_ranks_resolved_people_before_label_only_matches(tmp_path: Path) -> None:
+    paths = RecallPaths.from_root(tmp_path)
+    paths.database.parent.mkdir(parents=True)
+    with sqlite3.connect(paths.database) as db:
+        db.executescript(
+            "CREATE TABLE identities(identity_id,value,label,person_id); "
+            "CREATE TABLE identity_aliases(identity_id,value); "
+            "CREATE TABLE persons(person_id,display_name);"
+        )
+        db.executemany(
+            "INSERT INTO identities VALUES(?,?,?,?)",
+            [
+                # A chat handle labelled only by its number, resolved to the person.
+                ("chat", "+15550100", "Phone number", "person_sam"),
+                ("mail", "sam@example.test", "Sam Lee", "person_sam"),
+                # The user's own address once carried "Sam Lee" on a form.
+                ("mine", "me@example.test", "Me", None),
+            ],
+        )
+        db.execute("INSERT INTO identity_aliases VALUES('mine','Sam Lee')")
+        db.execute("INSERT INTO persons VALUES('person_sam','Sam Lee')")
+    rows = [
+        {
+            "event_id": f"{sender}_{n}",
+            "date": "2026-03-30",
+            "timestamp": f"2026-03-30T10:{n:02d}:00Z",
+            "source": "email",
+            "kind": "email",
+            "text": "Hello",
+            "sender_identity_id": sender,
+            "participant_identity_ids": [],
+            "raw_ref": {},
+        }
+        for sender, total in (("chat", 3), ("mail", 1), ("mine", 9))
+        for n in range(total)
+    ]
+    path = paths.normalized_event_path("2026-03-30")
+    path.parent.mkdir(parents=True)
+    path.write_text("\n".join(json.dumps(row) for row in rows) + "\n")
+    index = Path(build_index([paths])["index"])
+
+    packet = lookup.person(index, "Sam", limit=1)
+
+    assert [c["identity_id"] for c in packet["candidates"]] == ["chat", "mail", "mine"]
+    assert [c["person"] for c in packet["candidates"]] == ["Sam Lee", "Sam Lee", None]
+    assert [c["events"] for c in packet["candidates"]] == [3, 1, 9]
+    assert "Resolved person: Sam Lee" in lookup.render_packet(packet)

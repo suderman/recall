@@ -25,9 +25,14 @@ For "Who is Alex, and when did we last talk?":
 bash /absolute/skill/path/scripts/lookup.sh person "Alex" --limit 3 --json
 #+end_src
 
-Keep each =candidates= entry separate. Use =observed_labels= and cited context
-to describe possible connections, not to assert a person merge. More than one
-identity may belong to the same person, or may belong to different people.
+Candidates come ordered: identities Recall has resolved to a person of that name
+(=person=), busiest first by =events=, then identities that only carry the name
+as an observed label. Identities sharing a =person= are Recall's own resolution,
+from the address book or exact source IDs, so you may answer about them together
+as that person. Keep every other candidate separate: a label alone can be a form
+someone filled in with another person's address, and the user's own addresses
+often match a family member's name that way. Use =observed_labels= and cited
+context to describe possible connections, not to assert a person merge.
 =ambiguous= and =candidates_truncated= must remain visible in the answer. If
 needed, show distinguishing source/context and ask which identity the user means.
 Only then drill into a returned exact identity:
@@ -136,8 +141,10 @@ and =events_in_scope= for the requested dates, independent of the query words.
 Check these bounds even when there are no matches. Requested sources without
 indexed evidence have null dates and zero counts. Bounds show indexed evidence,
 not complete capture. A freshly rebuilt index can still contain old evidence.
-Do not answer a current or future obligation question as if an archive
-ending months earlier is a live inbox/calendar. Mention that limitation and,
+Search is rebuilt once a night, around 04:30, so messages from today are not
+searchable yet; for recent chats use =waiting=, and say so when the question is
+about today. Do not answer a current or future obligation question as if an
+archive ending months earlier is a live inbox/calendar. Mention that limitation and,
 when appropriate, request an explicitly approved current-source check.
 
 Answer briefly in normal prose: supported connection/project context, dated
