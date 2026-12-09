@@ -227,7 +227,12 @@ days across roots. Failed indexing preserves the old database.
 Queries match all supplied words and default to newest timestamps. Use
 `--relevance`, `--source`, date bounds or `--limit` to narrow results. General
 queries also accept `--identity`. JSON includes events and physical citations;
-Org output quotes snippets and links to evidence. Person lookup separates
+Org output quotes snippets and links to evidence. Every observed name and address
+is searchable, but each result shows its people (sender first, at most six) by two
+labels each: query matches, then names in the event's own headers, then the address
+or number. A label shared by 25 or more identities, such as "Email address", is a
+kind and not shown. JSON `people` entries add `identity_id`, `role` and a
+`more_labels` count. Person lookup separates
 identity candidates and unlinked mentions. Project lookup does not infer
 membership, completion or work hours. Both report indexed source date bounds.
 

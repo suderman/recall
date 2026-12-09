@@ -21,7 +21,7 @@ from recall.storage.paths import RecallPaths
 from recall.storage.references import normalized_citation, raw_reference, resolve_reference
 from recall.synthesize.timeline import _file_link, _literal
 
-FORMAT = "recall-search-v1"
+FORMAT = "recall-search-v2"
 COLUMNS = (
     "event_id,date,timestamp,instant,source,account,title,text,labels,details,event_json,path,line"
 )
@@ -35,6 +35,7 @@ CREATE TABLE events(
 CREATE TABLE event_dates(event_id TEXT, date TEXT, PRIMARY KEY(event_id,date));
 CREATE TABLE event_identities(event_id TEXT, identity_id TEXT,
  PRIMARY KEY(event_id,identity_id));
+CREATE TABLE identity_labels(identity_id TEXT, label TEXT, PRIMARY KEY(identity_id,label));
 CREATE INDEX events_time ON events(instant);
 CREATE INDEX dates_lookup ON event_dates(date,event_id);
 CREATE INDEX identities_lookup ON event_identities(identity_id,event_id);
@@ -108,6 +109,10 @@ def build_index(
                 for labels in labels_by_root.values():
                     for identity, values in labels.items():
                         observed_labels.setdefault(identity, set()).update(values)
+                connection.executemany(
+                    "INSERT INTO identity_labels VALUES(?,?)",
+                    [(key, value) for key, values in observed_labels.items() for value in values],
+                )
                 assignments = ",".join(f"{key}=excluded.{key}" for key in COLUMNS.split(",")[1:])
                 sql = f"INSERT INTO events({COLUMNS}) VALUES({','.join(['?'] * 13)}) "
                 sql += "ON CONFLICT(event_id) DO UPDATE SET " + assignments
@@ -379,7 +384,7 @@ def search(
     snippet = "snippet(events_fts,1,'[',']',' ... ',24)" if terms else "substr(e.text,1,300)"
     time_order = "e.instant ASC,e.event_id" if oldest else "e.instant DESC,e.event_id"
     order = "events_fts.rank," + time_order if relevance and terms else time_order
-    sql = f"SELECT e.event_json,e.path,e.line,e.labels,{snippet} FROM events e {join}"
+    sql = f"SELECT e.event_json,e.path,e.line,{snippet} FROM events e {join}"
     if where:
         sql += " WHERE " + " AND ".join(where)
     sql += f" ORDER BY {order} LIMIT ?"
@@ -388,7 +393,14 @@ def search(
         _owned(connection)
         rows = connection.execute(sql, parameters).fetchall()
         results = []
-        for stored, path, line, labels, excerpt in rows:
+        generic = {
+            label
+            for (label,) in connection.execute(
+                "SELECT label FROM identity_labels GROUP BY label HAVING count(*) >= ?",
+                (GENERIC_LABEL_IDENTITIES,),
+            )
+        }
+        for stored, path, line, excerpt in rows:
             try:
                 event = json.loads(stored)
             except json.JSONDecodeError as exc:
@@ -407,12 +419,76 @@ def search(
                     "resolved_raw_path": str(raw) if raw is not None else None,
                     "raw_citation_error": raw_error,
                     "line": line,
-                    "observed_identity_labels": labels.splitlines(),
+                    "people": _people(connection, event, terms, generic),
                     "snippet": excerpt,
                     "dates": [day[0] for day in days],
                 }
             )
         return results
+
+
+# A label on this many identities is a kind ("Email address"), not a name.
+GENERIC_LABEL_IDENTITIES = 25
+LABELS_SHOWN = 2
+PEOPLE_SHOWN = 6
+HANDLE = re.compile(r"^\S+@\S+$|^\+?\d{7,}$|^@\w+$")
+
+
+def _people(
+    connection: sqlite3.Connection, event: dict[str, Any], terms: list[str], generic: set[str]
+) -> list[dict[str, Any]]:
+    """Each identity on the event, sender first, with the few labels worth reading.
+
+    Labels matching the query come first, then names in the event's own headers,
+    then the address, phone or username. Every label stays searchable in the index.
+    """
+    sender = event.get("sender_identity_id")
+    ordered = [sender] if sender else []
+    ordered += [i for i in event.get("participant_identity_ids", []) if i and i not in ordered]
+    header = json.dumps(event.get("raw_fragment") or {}, ensure_ascii=False).lower()
+    lowered = [term.lower() for term in terms]
+    people = []
+    for identity in ordered:
+        labels = [
+            label
+            for (label,) in connection.execute(
+                "SELECT label FROM identity_labels WHERE identity_id=? ORDER BY label", (identity,)
+            )
+            if label not in generic
+        ]
+
+        def rank(label: str) -> tuple[int, int, str]:
+            text = label.lower()
+            if any(term in text for term in lowered):
+                tier = 0
+            elif len(text) > 1 and text in header:
+                tier = 1
+            elif HANDLE.match(label):
+                tier = 2
+            else:
+                tier = 3
+            return tier, len(label), label
+
+        ranked = sorted(labels, key=rank)
+        people.append(
+            {
+                "identity_id": identity,
+                "role": "sender" if identity == sender else "participant",
+                # Names read first; the address or number follows.
+                "labels": sorted(
+                    ranked[:LABELS_SHOWN], key=lambda label: bool(HANDLE.match(label))
+                ),
+                "more_labels": max(0, len(ranked) - LABELS_SHOWN),
+            }
+        )
+    return people
+
+
+def _person(person: dict[str, Any]) -> str:
+    text = " / ".join(person["labels"]) or person["identity_id"]
+    if person["role"] == "sender":
+        text = "from " + text
+    return text
 
 
 def render_results(
@@ -439,12 +515,12 @@ def render_results(
         lines.append(_literal(result["snippet"]).rstrip())
         if len(result["dates"]) > 1:
             lines.append(_literal("Stored day partitions: " + ", ".join(result["dates"])).rstrip())
-        if result["observed_identity_labels"]:
-            lines.append(
-                _literal(
-                    "Observed labels: " + ", ".join(result["observed_identity_labels"])
-                ).rstrip()
-            )
+        people = result["people"]
+        if people:
+            shown = [_person(person) for person in people[:PEOPLE_SHOWN]]
+            if len(people) > PEOPLE_SHOWN:
+                shown.append(f"{len(people) - PEOPLE_SHOWN} more")
+            lines.append(_literal("People: " + "; ".join(shown)).rstrip())
         path = Path(result["resolved_normalized_path"])
         if result["citation_error"]:
             lines.append(

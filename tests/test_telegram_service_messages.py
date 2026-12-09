@@ -188,7 +188,7 @@ def test_service_source_text_is_quoted_in_org_views(tmp_path, content_type):
                 "event": event,
                 "snippet": event["text"],
                 "dates": [DAY],
-                "observed_identity_labels": [],
+                "people": [],
                 "normalized_path": str(paths.normalized_event_path(DAY)),
                 "resolved_normalized_path": str(paths.normalized_event_path(DAY)),
                 "citation_error": None,

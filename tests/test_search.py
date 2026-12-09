@@ -189,3 +189,46 @@ def test_org_results_quote_hostile_text_and_cli_roundtrip(tmp_path: Path) -> Non
         ).exit_code
         != 0
     )
+
+
+def test_results_show_each_person_by_a_few_readable_labels(tmp_path: Path) -> None:
+    paths = RecallPaths.from_root(tmp_path)
+    paths.database.parent.mkdir(parents=True)
+    with sqlite3.connect(paths.database) as db:
+        db.executescript(
+            "CREATE TABLE identities(identity_id,value,label); "
+            "CREATE TABLE identity_aliases(identity_id,value);"
+        )
+        # Twenty-five identities share the kind label, so it is not a name.
+        for number in range(25):
+            db.execute(f"INSERT INTO identities VALUES('mail_{number}','x{number}@a.com','Email')")
+        db.execute("INSERT INTO identities VALUES('me','me@example.com','Email')")
+        db.executemany(
+            "INSERT INTO identity_aliases VALUES('me',?)",
+            [("Jon Suderman",), ("Jonathan",), ("Asbestos disposal",), ("Jon S",)],
+        )
+        db.execute("INSERT INTO identities VALUES('shop','orders@shop.example','Email')")
+        db.execute("INSERT INTO identity_aliases VALUES('shop','Shop Orders')")
+    row = event("receipt", text="Your reader has shipped")
+    row.update(
+        sender_identity_id="shop",
+        participant_identity_ids=["shop", "me"],
+        raw_fragment={"headers": {"From": "Shop Orders <orders@shop.example>", "To": "Jonathan"}},
+    )
+    write(paths, [row])
+    index = paths.derived / "search.sqlite3"
+    build_index([paths], index)
+
+    by_name = search(index, "Jonathan")
+    assert by_name, "every label stays searchable"
+    people = by_name[0]["people"]
+    assert [person["role"] for person in people] == ["sender", "participant"]
+    assert people[0]["labels"] == ["Shop Orders", "orders@shop.example"]
+    # The query match and the header name come first; the other aliases are counted.
+    assert people[1]["labels"] == ["Jonathan", "me@example.com"]
+    assert people[1]["more_labels"] == 3
+    assert "Email" not in json.dumps(people)
+
+    text = render_results(by_name)
+    assert "People: from Shop Orders / orders@shop.example; Jonathan / me@example.com" in text
+    assert "Asbestos" not in text
