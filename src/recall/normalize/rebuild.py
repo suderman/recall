@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import sqlite3
+import time
 from dataclasses import replace
 from datetime import date as Date
 from datetime import timedelta
@@ -208,6 +209,13 @@ def _rebuild(
     manifest_path = state / "manifest.jsonl"
     previous = read_jsonl(manifest_path) if manifest_path.exists() else []
     jobs = {(row["source"], row["date"]): row for row in previous}
+    saved, unsaved = time.monotonic(), False
+
+    def save() -> None:
+        nonlocal saved, unsaved
+        write_jsonl(manifest_path, [jobs[key] for key in sorted(jobs)])
+        saved, unsaved = time.monotonic(), False
+
     code = {
         path.relative_to(Path(__file__).parents[1]).as_posix(): file_hash(path)
         for path in sorted(Path(__file__).parents[1].rglob("*.py"))
@@ -227,164 +235,180 @@ def _rebuild(
         # Only staging writes normalized/entity state; raw paths point to read-only inputs.
         if inputs.raw.exists():
             staging = replace(staging, raw=inputs.raw)
-        for source in sources:
-            capture_dirs = _raw_inputs(inputs, source) if source in RAW_SOURCES else []
-            files = [
-                path
-                for directory in capture_dirs
-                for path in sorted(directory.iterdir())
-                if path.is_file() and path.suffix in {".json", ".jsonl"}
-            ]
-            files.extend(sorted((inputs.artifacts_metadata / source).rglob("*.jsonl")))
-            input_hashes = {str(path): file_hash(path) for path in files}
-            options = {
-                "dates": days,
-                "timezone": timezone_name,
-                "account": account,
-                "source": source,
-                "root": str(inputs.root),
-            }
-            fingerprint = hashlib.sha256(
-                json.dumps(
-                    [options, input_hashes, entity_hash, config_hashes, code], sort_keys=True
-                ).encode()
-            ).hexdigest()
-            input_manifest = state / "inputs" / f"{fingerprint}.jsonl"
-            write_jsonl(
-                input_manifest,
-                [{"fingerprint": fingerprint, "input_hashes": input_hashes}],
-            )
-            cache = state / f"{source}-events.jsonl"
-            artifact_cache = state / f"{source}-artifacts.jsonl"
-            old = jobs.get((source, days[0]), {})
-            cached = (
-                source in RAW_SOURCES
-                and old.get("fingerprint") == fingerprint
-                and cache.exists()
-                and artifact_cache.exists()
-                and old.get("events_hash") == file_hash(cache)
-                and old.get("artifacts_hash") == file_hash(artifact_cache)
-            )
-            failure = None
-            unsupported_days: set[str] = set()
-            try:
-                if cached:
-                    events, artifacts = read_jsonl(cache), read_jsonl(artifact_cache)
-                    unsupported_days = set(old.get("unsupported_capture_days", []))
-                elif source in RAW_SOURCES:
-                    normalize, sync, filename = RAW_SOURCES[source]
-                    for directory in capture_dirs:
-                        sync(staging, date=directory.name)
-                        normalize(staging, date=directory.name)
-                        normalized = read_jsonl(staging.normalized_event_path(directory.name))
-                        if read_jsonl(directory / filename) and not any(
-                            row["source"] == source for row in normalized
-                        ):
-                            unsupported_days.add(directory.name)
-                    events = []
-                    for path in sorted(staging.normalized.rglob("*.jsonl")):
-                        for row in read_jsonl(path):
-                            if row["source"] != source:
-                                continue
-                            row["date"] = event_date(row["timestamp"], timezone_name)
-                            if row["date"] in days and (
-                                account is None or row.get("account") == account
-                            ):
-                                events.append(row)
-                    artifacts = [
-                        row
-                        for path in sorted((staging.artifacts_metadata / source).rglob("*.jsonl"))
-                        for row in read_jsonl(path)
-                    ]
-                    ids = {row["event_id"] for row in events}
-                    artifacts = [row for row in artifacts if ids.intersection(row["event_ids"])]
-                    _preserve_input_downloads(inputs, source, artifacts)
-                    _validate_references(events)
-                    write_jsonl(cache, events)
-                    write_jsonl(artifact_cache, artifacts)
-                else:
-                    events, artifacts = [], []
-            except Exception as exc:
-                failure = type(exc).__name__ + ": " + str(exc)
-                events, artifacts = [], []
-            for day in days:
-                status, error = "success", failure
-                rows = [row for row in events if row["date"] == day]
-                if failure:
-                    status = "failed"
-                elif source in RAW_SOURCES:
-                    if day in unsupported_days:
-                        status = "unsupported"
-                    elif not rows and not any(directory.name == day for directory in capture_dirs):
-                        status = "missing"
-                    elif not rows:
-                        status = "captured-empty"
-                else:
-                    try:
-                        # Clear this source's staging contribution before a fresh local query.
-                        write_normalized_events(
-                            staging, day, [], replace_scope=(source, account or "default")
-                        )
-                        if source == "email":
-                            sync_email_entities(staging, date=day, timezone_name=timezone_name)
-                            normalize_email_day(
-                                staging,
-                                date=day,
-                                account=account or "default",
-                                timezone_name=timezone_name,
-                            )
-                        else:
-                            normalize_calendar_day(
-                                staging,
-                                date=day,
-                                account=account or "default",
-                                timezone_name=timezone_name,
-                            )
-                        rows = [
-                            row
-                            for row in read_jsonl(staging.normalized_event_path(day))
-                            if row["source"] == source
-                        ]
-                        _validate_references(rows)
-                        if not rows:
-                            status = "queried-empty"
-                    except Exception as exc:
-                        status, error = "failed", type(exc).__name__ + ": " + str(exc)
-                snapshot_hash = None
-                if source not in RAW_SOURCES and status in {"success", "queried-empty"}:
-                    snapshot = state / f"{source}-{day}-events.jsonl"
-                    write_jsonl(snapshot, rows)
-                    snapshot_hash = file_hash(snapshot)
-                job = {
+        try:
+            for source in sources:
+                capture_dirs = _raw_inputs(inputs, source) if source in RAW_SOURCES else []
+                files = [
+                    path
+                    for directory in capture_dirs
+                    for path in sorted(directory.iterdir())
+                    if path.is_file() and path.suffix in {".json", ".jsonl"}
+                ]
+                files.extend(sorted((inputs.artifacts_metadata / source).rglob("*.jsonl")))
+                input_hashes = {str(path): file_hash(path) for path in files}
+                options = {
+                    "dates": days,
+                    "timezone": timezone_name,
+                    "account": account,
                     "source": source,
-                    "date": day,
-                    "status": status,
-                    "event_count": len({row["event_id"] for row in rows}),
-                    "error": error,
-                    "fingerprint": fingerprint,
-                    "options": options,
-                    "input_manifest": output.relative_to_root(input_manifest),
-                    "entity_hash": entity_hash,
-                    "entity_config_hashes": config_hashes,
-                    "code_hash": hashlib.sha256(
-                        json.dumps(code, sort_keys=True).encode()
-                    ).hexdigest(),
-                    "query_snapshot_hash": snapshot_hash,
-                    "unsupported_capture_days": sorted(unsupported_days),
-                    "capture_day_present": any(path.name == day for path in capture_dirs),
+                    "root": str(inputs.root),
                 }
-                if status in {"success", "captured-empty", "queried-empty"}:
-                    _publish_day(output, source, day, rows, artifacts, account)
-                    retain_labels(staging, output, rows)
-                if (
+                fingerprint = hashlib.sha256(
+                    json.dumps(
+                        [options, input_hashes, entity_hash, config_hashes, code], sort_keys=True
+                    ).encode()
+                ).hexdigest()
+                # Job rows name the range, not every date: one row per day carrying the
+                # whole list made a 16-year replay's manifest grow quadratically.
+                recorded = {key: value for key, value in options.items() if key != "dates"}
+                recorded.update(first=days[0], last=days[-1], days=len(days))
+                input_manifest = state / "inputs" / f"{fingerprint}.jsonl"
+                write_jsonl(
+                    input_manifest,
+                    [{"fingerprint": fingerprint, "input_hashes": input_hashes}],
+                )
+                cache = state / f"{source}-events.jsonl"
+                artifact_cache = state / f"{source}-artifacts.jsonl"
+                old = jobs.get((source, days[0]), {})
+                cached = (
                     source in RAW_SOURCES
+                    and old.get("fingerprint") == fingerprint
                     and cache.exists()
                     and artifact_cache.exists()
-                    and not failure
-                ):
-                    job.update(
-                        events_hash=file_hash(cache), artifacts_hash=file_hash(artifact_cache)
-                    )
-                jobs[(source, day)] = job
-                write_jsonl(manifest_path, [jobs[key] for key in sorted(jobs)])
+                    and old.get("events_hash") == file_hash(cache)
+                    and old.get("artifacts_hash") == file_hash(artifact_cache)
+                )
+                failure = None
+                unsupported_days: set[str] = set()
+                try:
+                    if cached:
+                        events, artifacts = read_jsonl(cache), read_jsonl(artifact_cache)
+                        unsupported_days = set(old.get("unsupported_capture_days", []))
+                    elif source in RAW_SOURCES:
+                        normalize, sync, filename = RAW_SOURCES[source]
+                        for directory in capture_dirs:
+                            sync(staging, date=directory.name)
+                            normalize(staging, date=directory.name)
+                            normalized = read_jsonl(staging.normalized_event_path(directory.name))
+                            if read_jsonl(directory / filename) and not any(
+                                row["source"] == source for row in normalized
+                            ):
+                                unsupported_days.add(directory.name)
+                        events = []
+                        for path in sorted(staging.normalized.rglob("*.jsonl")):
+                            for row in read_jsonl(path):
+                                if row["source"] != source:
+                                    continue
+                                row["date"] = event_date(row["timestamp"], timezone_name)
+                                if row["date"] in days and (
+                                    account is None or row.get("account") == account
+                                ):
+                                    events.append(row)
+                        artifacts = [
+                            row
+                            for path in sorted(
+                                (staging.artifacts_metadata / source).rglob("*.jsonl")
+                            )
+                            for row in read_jsonl(path)
+                        ]
+                        ids = {row["event_id"] for row in events}
+                        artifacts = [row for row in artifacts if ids.intersection(row["event_ids"])]
+                        _preserve_input_downloads(inputs, source, artifacts)
+                        _validate_references(events)
+                        write_jsonl(cache, events)
+                        write_jsonl(artifact_cache, artifacts)
+                    else:
+                        events, artifacts = [], []
+                except Exception as exc:
+                    failure = type(exc).__name__ + ": " + str(exc)
+                    events, artifacts = [], []
+                for day in days:
+                    status, error = "success", failure
+                    rows = [row for row in events if row["date"] == day]
+                    if failure:
+                        status = "failed"
+                    elif source in RAW_SOURCES:
+                        if day in unsupported_days:
+                            status = "unsupported"
+                        elif not rows and not any(
+                            directory.name == day for directory in capture_dirs
+                        ):
+                            status = "missing"
+                        elif not rows:
+                            status = "captured-empty"
+                    else:
+                        try:
+                            # Clear this source's staging contribution before a fresh local query.
+                            write_normalized_events(
+                                staging, day, [], replace_scope=(source, account or "default")
+                            )
+                            if source == "email":
+                                sync_email_entities(staging, date=day, timezone_name=timezone_name)
+                                normalize_email_day(
+                                    staging,
+                                    date=day,
+                                    account=account or "default",
+                                    timezone_name=timezone_name,
+                                )
+                            else:
+                                normalize_calendar_day(
+                                    staging,
+                                    date=day,
+                                    account=account or "default",
+                                    timezone_name=timezone_name,
+                                )
+                            rows = [
+                                row
+                                for row in read_jsonl(staging.normalized_event_path(day))
+                                if row["source"] == source
+                            ]
+                            _validate_references(rows)
+                            if not rows:
+                                status = "queried-empty"
+                        except Exception as exc:
+                            status, error = "failed", type(exc).__name__ + ": " + str(exc)
+                    snapshot_hash = None
+                    if source not in RAW_SOURCES and status in {"success", "queried-empty"}:
+                        snapshot = state / f"{source}-{day}-events.jsonl"
+                        write_jsonl(snapshot, rows)
+                        snapshot_hash = file_hash(snapshot)
+                    job = {
+                        "source": source,
+                        "date": day,
+                        "status": status,
+                        "event_count": len({row["event_id"] for row in rows}),
+                        "error": error,
+                        "fingerprint": fingerprint,
+                        "options": recorded,
+                        "input_manifest": output.relative_to_root(input_manifest),
+                        "entity_hash": entity_hash,
+                        "entity_config_hashes": config_hashes,
+                        "code_hash": hashlib.sha256(
+                            json.dumps(code, sort_keys=True).encode()
+                        ).hexdigest(),
+                        "query_snapshot_hash": snapshot_hash,
+                        "unsupported_capture_days": sorted(unsupported_days),
+                        "capture_day_present": any(path.name == day for path in capture_dirs),
+                    }
+                    if status in {"success", "captured-empty", "queried-empty"}:
+                        _publish_day(output, source, day, rows, artifacts, account)
+                        retain_labels(staging, output, rows)
+                    if (
+                        source in RAW_SOURCES
+                        and cache.exists()
+                        and artifact_cache.exists()
+                        and not failure
+                    ):
+                        job.update(
+                            events_hash=file_hash(cache), artifacts_hash=file_hash(artifact_cache)
+                        )
+                    jobs[(source, day)] = job
+                    unsaved = True
+                    # Checkpoint at most every 30 seconds, and always after a source's last day.
+                    if day == days[-1] or time.monotonic() - saved >= 30:
+                        save()
+        finally:
+            # An interrupted run still records the days it published.
+            if unsaved:
+                save()
     return [jobs[(source, day)] for day in days for source in sources]
