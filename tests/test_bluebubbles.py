@@ -7,6 +7,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 import httpx
+import pytest
 from fastapi.testclient import TestClient
 
 from recall.connectors.bluebubbles.artifacts import download_bluebubbles_artifacts
@@ -237,7 +238,8 @@ def test_sync_bluebubbles_entities_persists_handles_and_aliases(tmp_path) -> Non
     result = sync_bluebubbles_entities(paths, date="2026-03-31")
 
     assert result.identities_synced == 2
-    assert result.aliases_synced == 2
+    # Two participants: the chat name is not one person's alias.
+    assert result.aliases_synced == 0
 
     with sqlite3.connect(paths.database) as connection:
         identities = connection.execute(
@@ -254,9 +256,32 @@ def test_sync_bluebubbles_entities_persists_handles_and_aliases(tmp_path) -> Non
         ("bluebubbles", "email", "jon@icloud.com", None),
         ("bluebubbles", "phone", "+15551234567", None),
     ]
-    assert len(aliases) == 2
-    assert {value for _, value, _ in aliases} == {"Ariel"}
-    assert {source for _, _, source in aliases} == {"bluebubbles_chat_display_name"}
+    assert aliases == []
+
+
+@pytest.mark.parametrize(
+    ("participants", "name", "aliases"),
+    [
+        (["+15551234567"], "Ariel", {"Ariel"}),
+        (["+15551234567", "+15557654321"], "Sheppard Fam", set()),
+        (["+15551234567"], "iMessage;-;+15551234567", set()),
+        (["+15551234567"], "+15551234567", set()),
+    ],
+)
+def test_bluebubbles_aliases_only_name_one_to_one_chats(tmp_path, participants, name, aliases):
+    paths = RecallPaths.from_root(tmp_path)
+    payload = load_fixture()
+    data = payload.get("data", payload)
+    data.update(participants=participants, chatDisplayName=name, displayName=name)
+    append_bluebubbles_event(
+        paths, account="personal", payload=payload, received_at="2026-03-31T21:31:07Z"
+    )
+
+    sync_bluebubbles_entities(paths, date="2026-03-31")
+
+    with sqlite3.connect(paths.database) as connection:
+        stored = {value for (value,) in connection.execute("select value from identity_aliases")}
+    assert stored == aliases
 
 
 def test_sync_bluebubbles_entities_is_idempotent(tmp_path) -> None:
@@ -272,14 +297,14 @@ def test_sync_bluebubbles_entities_is_idempotent(tmp_path) -> None:
     second = sync_bluebubbles_entities(paths, date="2026-03-31")
 
     assert first.identities_synced == second.identities_synced == 2
-    assert first.aliases_synced == second.aliases_synced == 2
+    assert first.aliases_synced == second.aliases_synced == 0
 
     with sqlite3.connect(paths.database) as connection:
         identity_count = connection.execute("select count(*) from identities").fetchone()[0]
         alias_count = connection.execute("select count(*) from identity_aliases").fetchone()[0]
 
     assert identity_count == 2
-    assert alias_count == 2
+    assert alias_count == 0
 
 
 def test_import_bluebubbles_export_preserves_bundle_and_partitions_raw_days(tmp_path) -> None:

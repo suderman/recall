@@ -55,13 +55,18 @@ def _observed_values(rows: list[dict[str, Any]]) -> set[str]:
 
 
 def _alias_rows(identity_id: str, data: dict[str, Any], created_at: str) -> list[dict[str, Any]]:
+    # A chat's name names a person only in a one-to-one chat. Group names
+    # ("Sheppard Fam"), the sender's own handle and chat GUIDs are not aliases;
+    # attaching them gave every member every other member's numbers.
+    if len(participant_values(data)) != 1:
+        return []
     rows: list[dict[str, Any]] = []
     for source, value in (
         ("bluebubbles_chat_display_name", data.get("chatDisplayName")),
         ("bluebubbles_display_name", data.get("displayName")),
     ):
         text = str(value or "").strip()
-        if not text:
+        if not text or ";" in text or _identity_kind(text) != "handle":
             continue
         rows.append(
             {

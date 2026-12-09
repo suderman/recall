@@ -11,9 +11,11 @@ import sqlite3
 import tempfile
 from contextlib import closing
 from datetime import date
+from email.utils import getaddresses
 from pathlib import Path
 from typing import Any
 
+from recall.connectors.email.normalize import _identity_id as email_identity_id
 from recall.entities.observations import LABELS_PATH
 from recall.entities.observations import observed_labels as read_identity_labels
 from recall.normalize.time import event_datetime
@@ -439,7 +441,22 @@ def search(
 GENERIC_LABEL_IDENTITIES = 25
 LABELS_SHOWN = 2
 PEOPLE_SHOWN = 6
-HANDLE = re.compile(r"^\S+@\S+$|^\+?\d{7,}$|^@\w+$")
+HANDLE = re.compile(r"^\S+@\S+$|^\+\d{7,}$|^@\w+$")
+
+
+def _header_labels(event: dict[str, Any]) -> dict[str, list[str]]:
+    """Names and addresses an email event's own headers give each identity."""
+    headers = (event.get("raw_fragment") or {}).get("headers") or {}
+    found: dict[str, list[str]] = {}
+    values = [str(headers[key]) for key in ("From", "To", "Cc") if headers.get(key)]
+    for name, address in getaddresses(values):
+        if "@" not in address:
+            continue
+        labels = found.setdefault(email_identity_id(address), [])
+        for label in (name.strip(), address):
+            if label and label not in labels:
+                labels.append(label)
+    return found
 
 
 def _people(
@@ -447,17 +464,18 @@ def _people(
 ) -> list[dict[str, Any]]:
     """Each identity on the event, sender first, with the few labels worth reading.
 
-    Labels matching the query come first, then names in the event's own headers,
-    then the address, phone or username. Every label stays searchable in the index.
+    Email takes names from the message's own headers. Other labels rank query
+    matches, then names, then addresses, phones and usernames, then bare IDs.
+    Every label stays searchable in the index.
     """
     sender = event.get("sender_identity_id")
     ordered = [sender] if sender else []
     ordered += [i for i in event.get("participant_identity_ids", []) if i and i not in ordered]
-    header = json.dumps(event.get("raw_fragment") or {}, ensure_ascii=False).lower()
     lowered = [term.lower() for term in terms]
+    headers = _header_labels(event)
     people = []
     for identity in ordered:
-        labels = [
+        stored = [
             label
             for (label,) in connection.execute(
                 "SELECT label FROM identity_labels WHERE identity_id=? ORDER BY label", (identity,)
@@ -466,27 +484,25 @@ def _people(
         ]
 
         def rank(label: str) -> tuple[int, int, str]:
-            text = label.lower()
-            if any(term in text for term in lowered):
+            if any(term in label.lower() for term in lowered):
                 tier = 0
-            elif len(text) > 1 and text in header:
-                tier = 1
+            elif label.isdigit():
+                tier = 3
             elif HANDLE.match(label):
                 tier = 2
             else:
-                tier = 3
+                tier = 1
             return tier, len(label), label
 
-        ranked = sorted(labels, key=rank)
+        matched = [label for label in sorted(stored, key=rank) if rank(label)[0] == 0]
+        own = headers.get(identity) or sorted(stored, key=rank)
+        labels = list(dict.fromkeys(matched + own))
         people.append(
             {
                 "identity_id": identity,
                 "role": "sender" if identity == sender else "participant",
-                # Names read first; the address or number follows.
-                "labels": sorted(
-                    ranked[:LABELS_SHOWN], key=lambda label: bool(HANDLE.match(label))
-                ),
-                "more_labels": max(0, len(ranked) - LABELS_SHOWN),
+                "labels": labels[:LABELS_SHOWN],
+                "more_labels": max(0, len(set(stored) | set(labels)) - LABELS_SHOWN),
             }
         )
     return people
