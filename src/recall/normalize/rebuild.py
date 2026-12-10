@@ -294,13 +294,14 @@ def _rebuild(
                                 row["source"] == source for row in normalized
                             ):
                                 unsupported_days.add(directory.name)
+                        day_set = set(days)
                         events = []
                         for path in sorted(staging.normalized.rglob("*.jsonl")):
                             for row in read_jsonl(path):
                                 if row["source"] != source:
                                     continue
                                 row["date"] = event_date(row["timestamp"], timezone_name)
-                                if row["date"] in days and (
+                                if row["date"] in day_set and (
                                     account is None or row.get("account") == account
                                 ):
                                     events.append(row)
@@ -322,17 +323,19 @@ def _rebuild(
                 except Exception as exc:
                     failure = type(exc).__name__ + ": " + str(exc)
                     events, artifacts = [], []
+                events_by_day: dict[str, list[dict[str, Any]]] = {}
+                for row in events:
+                    events_by_day.setdefault(row["date"], []).append(row)
+                capture_day_names = {directory.name for directory in capture_dirs}
                 for day in days:
                     status, error = "success", failure
-                    rows = [row for row in events if row["date"] == day]
+                    rows = events_by_day.get(day, [])
                     if failure:
                         status = "failed"
                     elif source in RAW_SOURCES:
                         if day in unsupported_days:
                             status = "unsupported"
-                        elif not rows and not any(
-                            directory.name == day for directory in capture_dirs
-                        ):
+                        elif not rows and day not in capture_day_names:
                             status = "missing"
                         elif not rows:
                             status = "captured-empty"

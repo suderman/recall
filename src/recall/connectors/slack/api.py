@@ -19,10 +19,14 @@ class SlackApiClient:
         sleep_fn: Callable[[float], None] = time.sleep,
         client: httpx.Client | None = None,
         max_rate_limit_retries: int = 5,
+        max_transport_retries: int = 3,
     ) -> None:
         if max_rate_limit_retries < 0:
             raise ValueError("Rate-limit retries must not be negative")
+        if max_transport_retries < 0:
+            raise ValueError("Transport retries must not be negative")
         self._max_rate_limit_retries = max_rate_limit_retries
+        self._max_transport_retries = max_transport_retries
         self._token = token
         self._sleep = sleep_fn
         self._client = client or httpx.Client(base_url=SLACK_API_BASE_URL, timeout=timeout)
@@ -44,12 +48,20 @@ class SlackApiClient:
         }
 
         retries = 0
+        transport_retries = 0
         while True:
-            response = self._client.get(
-                method,
-                params=request_params,
-                headers={"Authorization": f"Bearer {self._token}"},
-            )
+            try:
+                response = self._client.get(
+                    method,
+                    params=request_params,
+                    headers={"Authorization": f"Bearer {self._token}"},
+                )
+            except httpx.TransportError:
+                if transport_retries >= self._max_transport_retries:
+                    raise
+                self._sleep(min(5.0 * (transport_retries + 1), 30.0))
+                transport_retries += 1
+                continue
 
             if response.status_code == 429:
                 if retries >= self._max_rate_limit_retries:
@@ -106,6 +118,29 @@ class SlackApiClient:
             if cursor is None:
                 return conversations
 
+    def fetch_history_page(
+        self,
+        channel_id: str,
+        *,
+        oldest: str,
+        latest: str,
+        inclusive: bool = True,
+        cursor: str | None = None,
+    ) -> tuple[list[dict[str, Any]], str | None]:
+        page = self._get(
+            "conversations.history",
+            {
+                "channel": channel_id,
+                "oldest": oldest,
+                "latest": latest,
+                "inclusive": str(inclusive).lower(),
+                "limit": 200,
+                "cursor": cursor,
+            },
+        )
+        next_cursor = page.get("response_metadata", {}).get("next_cursor") or None
+        return list(page.get("messages", [])), next_cursor
+
     def fetch_history(
         self,
         channel_id: str,
@@ -118,19 +153,14 @@ class SlackApiClient:
         cursor: str | None = None
 
         while True:
-            page = self._get(
-                "conversations.history",
-                {
-                    "channel": channel_id,
-                    "oldest": oldest,
-                    "latest": latest,
-                    "inclusive": str(inclusive).lower(),
-                    "limit": 200,
-                    "cursor": cursor,
-                },
+            batch, cursor = self.fetch_history_page(
+                channel_id,
+                oldest=oldest,
+                latest=latest,
+                inclusive=inclusive,
+                cursor=cursor,
             )
-            messages.extend(page.get("messages", []))
-            cursor = page.get("response_metadata", {}).get("next_cursor") or None
+            messages.extend(batch)
             if cursor is None:
                 return messages
 
