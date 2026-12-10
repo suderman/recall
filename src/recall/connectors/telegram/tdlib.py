@@ -3,6 +3,7 @@ from __future__ import annotations
 import ctypes
 import json
 import os
+import re
 import time
 from collections import deque
 from ctypes.util import find_library
@@ -24,6 +25,7 @@ from recall.storage.paths import RecallPaths
 
 AUTH_TIMEOUT_SECONDS = 30.0
 DEFAULT_RECEIVE_TIMEOUT_SECONDS = 1.0
+FLOOD_WAIT_PATTERN = re.compile(r"(?:FLOOD_WAIT_|retry after\s+)(\d+)", re.IGNORECASE)
 
 
 @dataclass(frozen=True, slots=True)
@@ -175,11 +177,13 @@ class TdlibTelegramClient(TelegramCaptureClient):
         receive_timeout_seconds: float = DEFAULT_RECEIVE_TIMEOUT_SECONDS,
         prompt_callback: Callable[[str, bool], str] | None = None,
         is_interactive: bool | None = None,
+        sleep_fn: Callable[[float], None] = time.sleep,
     ) -> None:
         self._transport = transport
         self._settings = settings
         self._auth_timeout_seconds = auth_timeout_seconds
         self._receive_timeout_seconds = receive_timeout_seconds
+        self._sleep = sleep_fn
         self._ready = False
         try:
             self._pending = PendingUpdates(
@@ -259,6 +263,90 @@ class TdlibTelegramClient(TelegramCaptureClient):
             if event.get("@extra") == extra:
                 return event
         return None
+
+    def _request_with_flood_wait(
+        self,
+        query: dict[str, Any],
+        *,
+        timeout_seconds: float = 30.0,
+        max_flood_retries: int = 10,
+    ) -> dict[str, Any]:
+        retries = 0
+        while True:
+            response = self._request(query, timeout_seconds=timeout_seconds)
+            if response is None:
+                raise TimeoutError(f"TDLib request timed out: {query.get('@type')}")
+            if (
+                str(response.get("@type") or "") == "error"
+                and int(response.get("code") or 0) == 429
+            ):
+                if retries >= max_flood_retries:
+                    raise RuntimeError(f"TDLib flood wait retry budget exhausted: {response}")
+                match = FLOOD_WAIT_PATTERN.search(str(response.get("message") or ""))
+                wait_seconds = int(match.group(1)) if match else 30
+                self._sleep(float(wait_seconds))
+                retries += 1
+                continue
+            return response
+
+    def load_all_chats(self, *, include_archive: bool = True) -> list[int]:
+        self._ensure_ready()
+        chat_lists: list[dict[str, Any]] = [{"@type": "chatListMain"}]
+        if include_archive:
+            chat_lists.append({"@type": "chatListArchive"})
+        seen: set[int] = set()
+        ordered: list[int] = []
+        for chat_list in chat_lists:
+            while True:
+                response = self._request_with_flood_wait(
+                    {"@type": "loadChats", "chat_list": chat_list, "limit": 100}
+                )
+                if str(response.get("@type") or "") == "error":
+                    if int(response.get("code") or 0) == 404:
+                        break
+                    raise RuntimeError(f"TDLib loadChats failed: {response}")
+            chats_response = self._request_with_flood_wait(
+                {"@type": "getChats", "chat_list": chat_list, "limit": 10000}
+            )
+            if str(chats_response.get("@type") or "") == "error":
+                raise RuntimeError(f"TDLib getChats failed: {chats_response}")
+            for raw_id in chats_response.get("chat_ids") or []:
+                chat_id = int(raw_id)
+                if chat_id not in seen:
+                    seen.add(chat_id)
+                    ordered.append(chat_id)
+        return ordered
+
+    def get_chat(self, chat_id: int) -> dict[str, Any] | None:
+        self._ensure_ready()
+        return self._get_chat(int(chat_id))
+
+    def get_chat_history(
+        self,
+        chat_id: int,
+        *,
+        from_message_id: int = 0,
+        limit: int = 100,
+    ) -> list[dict[str, Any]]:
+        self._ensure_ready()
+        response = self._request_with_flood_wait(
+            {
+                "@type": "getChatHistory",
+                "chat_id": int(chat_id),
+                "from_message_id": int(from_message_id),
+                "offset": 0,
+                "limit": int(limit),
+                "only_local": False,
+            }
+        )
+        if str(response.get("@type") or "") == "error":
+            raise RuntimeError(f"TDLib getChatHistory failed for chat {chat_id}: {response}")
+        return [
+            message for message in (response.get("messages") or []) if isinstance(message, dict)
+        ]
+
+    def enrich_message(self, message: dict[str, Any]) -> dict[str, Any]:
+        return self._enrich_update({"@type": "updateNewMessage", "message": message})
 
     def _ensure_ready(self) -> None:
         if self._ready:

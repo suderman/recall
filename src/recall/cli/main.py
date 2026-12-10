@@ -55,6 +55,7 @@ from recall.connectors.slack.cli import (
     sync_slack_entities,
 )
 from recall.connectors.telegram.cli import (
+    capture_telegram_history_command,
     drain_telegram_pending,
     normalize_telegram,
     run_telegram_tdlib_daemon,
@@ -190,6 +191,7 @@ capture_app.command("gmessages")(capture_gmessages_command)
 bluebubbles_capture_app.command("serve")(serve_bluebubbles)
 bluebubbles_capture_app.command("recover")(recover_bluebubbles)
 telegram_capture_app.command("drain")(drain_telegram_pending)
+telegram_capture_app.command("history")(capture_telegram_history_command)
 telegram_capture_app.command("tdlib-daemon")(run_telegram_tdlib_daemon)
 normalize_app.command("slack")(normalize_slack)
 normalize_app.command("bluebubbles")(normalize_bluebubbles)

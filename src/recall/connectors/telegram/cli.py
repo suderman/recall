@@ -1,10 +1,12 @@
 from __future__ import annotations
 
+import json
 import time
 from dataclasses import replace
 from pathlib import Path
 
 import typer
+from dotenv import load_dotenv
 
 from recall.config import resolve_root
 from recall.connectors.telegram.capture import (
@@ -15,6 +17,7 @@ from recall.connectors.telegram.drain import PendingTelegramClient
 from recall.connectors.telegram.entities import (
     sync_telegram_entities as sync_telegram_entities_for_date,
 )
+from recall.connectors.telegram.history import capture_telegram_history, list_telegram_chats
 from recall.connectors.telegram.normalize import normalize_telegram_day
 from recall.connectors.telegram.tdlib import (
     TdlibJsonTransport,
@@ -166,6 +169,90 @@ def run_telegram_tdlib_daemon(
     except KeyboardInterrupt:
         typer.echo("status=stopped")
         raise typer.Exit(code=0) from None
+    finally:
+        client.close()
+
+
+def capture_telegram_history_command(
+    account: str | None = typer.Option(None, "--account", help="Telegram account label to record."),
+    before: str | None = typer.Option(
+        None,
+        "--before",
+        help="Exclusive local date cutoff (YYYY-MM-DD); only save messages older than this day.",
+    ),
+    timezone_name: str = typer.Option(
+        "UTC",
+        "--timezone",
+        help="Timezone used for --before and daily raw capture buckets.",
+    ),
+    chat_id: list[int] | None = typer.Option(
+        None,
+        "--chat-id",
+        help="Restrict capture to one or more specific chat IDs (repeatable).",
+    ),
+    list_chats: bool = typer.Option(
+        False,
+        "--list-chats",
+        help="List all chats visible to this TDLib session and exit without saving history.",
+    ),
+    include_archive: bool = typer.Option(
+        True,
+        "--include-archive/--exclude-archive",
+        help="Include archived Telegram chats.",
+    ),
+    output_root: Path | None = typer.Option(
+        None,
+        "--output-root",
+        file_okay=False,
+        dir_okay=True,
+        resolve_path=True,
+        help="Separate workspace for raw history and checkpoints (defaults to --root).",
+    ),
+    tdlib_log_verbosity_level: int | None = _tdlib_log_verbosity_option(),
+    root: Path | None = typer.Option(
+        None,
+        "--root",
+        file_okay=False,
+        dir_okay=True,
+        resolve_path=True,
+        help="Workspace root holding Telegram config, .env and TDLib session.",
+    ),
+) -> None:
+    """Fetch historical Telegram cloud-chat messages backwards through TDLib."""
+    paths = _paths_for(root)
+    load_dotenv(paths.root / ".env")
+    paths.ensure_directories()
+    out_paths = _paths_for(output_root) if output_root is not None else paths
+    config = load_telegram_config(paths)
+    resolved_account = account or config.account
+    settings = build_tdlib_auth_settings(paths, config, account=resolved_account)
+    if tdlib_log_verbosity_level is not None:
+        settings = replace(settings, log_verbosity_level=tdlib_log_verbosity_level)
+    transport = TdlibJsonTransport(
+        library_path=settings.library_path,
+        log_verbosity_level=settings.log_verbosity_level,
+    )
+    client = TdlibTelegramClient(
+        transport=transport,
+        settings=settings,
+    )
+    try:
+        if list_chats:
+            rows = list_telegram_chats(client, include_archive=include_archive)
+            for row in rows:
+                typer.echo(json.dumps(row, sort_keys=True))
+            return
+        summary = capture_telegram_history(
+            out_paths,
+            client=client,
+            account=resolved_account,
+            before=before,
+            timezone_name=timezone_name,
+            chat_ids=list(chat_id) if chat_id else None,
+            include_archive=include_archive,
+            progress_cb=lambda line: typer.echo(line, err=True),
+        )
+        typer.echo(json.dumps(summary, sort_keys=True))
     finally:
         client.close()
 
