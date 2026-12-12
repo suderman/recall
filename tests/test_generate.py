@@ -32,7 +32,7 @@ def test_resume_regeneration_and_manual_edits(tmp_path: Path, monkeypatch) -> No
     )
     assert len(calls) == 1 and target.read_bytes() == old
     assert "evt_mail" in calls[0][0] and "evt_break" in calls[0][0]
-    assert calls[0][1] == "openai-codex/gpt-6.1-sol:medium"
+    assert calls[0][1] == "openai-codex/gpt-6.2-sol:medium"
     assert (
         generate.build_journals(
             paths, regenerate=True, **kwargs, **runner_config(paths.root.parent)
@@ -41,12 +41,20 @@ def test_resume_regeneration_and_manual_edits(tmp_path: Path, monkeypatch) -> No
     )
     assert target.read_bytes() != old
     assert len(list((paths.derived / "journals/2026" / DAY).glob("*/journal.org"))) == 2
+    other = "openai-codex/gpt-6.1-terra:medium"
+    assert (
+        generate.build_journals(paths, model=other, **kwargs, **runner_config(paths.root.parent))[
+            0
+        ]["status"]
+        == "generated"
+    )
+    assert len(calls) == 3 and calls[2][1] == other
     target.write_text("My own notes")
     with pytest.raises(ValueError, match="handwritten/edited"):
         generate.build_journals(
             paths, regenerate=True, **kwargs, **runner_config(paths.root.parent)
         )
-    assert len(calls) == 2 and target.read_text() == "My own notes"
+    assert len(calls) == 3 and target.read_text() == "My own notes"
 
 
 def test_interruption_and_publication_crash_resume(tmp_path: Path, monkeypatch) -> None:

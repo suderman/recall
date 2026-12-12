@@ -254,15 +254,17 @@ recall journal build --root ~/.local/share/recall/replays/local \
 
 It needs `RECALL_NODE_EXECUTABLE` and `RECALL_PI_SDK` (absolute paths, or
 `--node-executable` and `--pi-sdk`) and a Pi login under `PI_CODING_AGENT_DIR`
-(default `~/.pi/agent`). The default model is `openai-codex/gpt-6.1-sol:medium`;
-override it with `--model` or `RECALL_JOURNAL_MODEL`. Every call sends evidence to
-that provider.
+(default `~/.pi/agent`). The default model is `openai-codex/gpt-6.2-sol:medium`;
+override it with `--model` or `RECALL_JOURNAL_MODEL`, for example a cheaper route
+for a long historical backfill. Every call sends evidence to that provider.
 
 Unchanged days reuse their saved revision without a model call; `--regenerate`
-asks for a new one. Recall never overwrites an entry you edited. A draft that
-fails citation checks is kept under `data/derived/journal-failures/` and the old
-entry stays. Citation checks prove each footnote points at real evidence, not
-that the prose is right.
+asks for a new one. The model counts as input: building a day that already has
+an entry with another model, including after the default changes, replaces it,
+so list only days without entries when switching. Recall never overwrites an
+entry you edited. A draft that fails citation checks is kept under
+`data/derived/journal-failures/` and the old entry stays. Citation checks prove
+each footnote points at real evidence, not that the prose is right.
 
 ### Choosing what the model sees
 
