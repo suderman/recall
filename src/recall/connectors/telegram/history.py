@@ -7,6 +7,7 @@ from datetime import datetime, timezone
 from typing import Any, Protocol
 
 from recall.connectors.telegram.capture import parse_date, raw_capture_paths
+from recall.connectors.telegram.config import is_allowed_telegram_chat
 from recall.normalize.time import day_bounds, event_date
 from recall.storage.jsonl import read_jsonl, write_jsonl, write_text_atomic
 from recall.storage.paths import RecallPaths
@@ -71,6 +72,7 @@ def capture_telegram_history(
     before: str | None = None,
     timezone_name: str = "UTC",
     chat_ids: list[int] | None = None,
+    allowed_supergroup_chat_ids: tuple[int, ...] = (),
     page_limit: int = 100,
     include_archive: bool = True,
     progress_cb: Callable[[str], None] | None = None,
@@ -131,13 +133,19 @@ def capture_telegram_history(
                 seen_by_day[day] = _load_seen_keys(output_paths, day)
             return seen_by_day[day]
 
+        allowed_supergroups = set(allowed_supergroup_chat_ids)
+        explicit_chats = bool(chat_ids)
         chats_state: dict[str, dict[str, Any]] = state["chats"]
         total_chats = len(target_chats)
 
         for index, chat_id in enumerate(target_chats, start=1):
             key = str(chat_id)
             entry = chats_state.get(key)
-            if entry is not None and entry.get("status") in {"done", "skipped_secret"}:
+            if entry is not None and entry.get("status") in {
+                "done",
+                "skipped_secret",
+                "skipped_supergroup",
+            }:
                 continue
 
             chat = client.get_chat(chat_id)
@@ -157,6 +165,24 @@ def capture_telegram_history(
                 save_state()
                 if progress_cb is not None:
                     progress_cb(f"[{index}/{total_chats}] {chat_id} ({title}): skipped secret chat")
+                continue
+
+            if not explicit_chats and not is_allowed_telegram_chat(
+                chat, allowed_supergroup_chat_ids=allowed_supergroups, chat_id=chat_id
+            ):
+                chats_state[key] = {
+                    "status": "skipped_supergroup",
+                    "title": title,
+                    "type": chat_type,
+                    "oldest_message_id": 0,
+                    "messages_saved": 0,
+                    "pages": 0,
+                    "oldest_date": None,
+                    "newest_date": None,
+                }
+                save_state()
+                if progress_cb is not None:
+                    progress_cb(f"[{index}/{total_chats}] {chat_id} ({title}): skipped supergroup")
                 continue
 
             if entry is None:
@@ -257,6 +283,9 @@ def capture_telegram_history(
             "chats_done": sum(1 for row in selected.values() if row["status"] == "done"),
             "chats_skipped_secret": sum(
                 1 for row in selected.values() if row["status"] == "skipped_secret"
+            ),
+            "chats_skipped_supergroup": sum(
+                1 for row in selected.values() if row["status"] == "skipped_supergroup"
             ),
             "messages_saved": sum(int(row["messages_saved"]) for row in selected.values()),
             "pages": sum(int(row["pages"]) for row in selected.values()),

@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Any
 
 from recall.connectors.telegram.capture import parse_date, raw_capture_paths
+from recall.connectors.telegram.config import is_allowed_telegram_chat, load_telegram_config
 from recall.entities.storage import (
     upsert_aliases,
     upsert_identities,
@@ -233,6 +234,7 @@ def sync_telegram_entities(paths: RecallPaths, *, date: str) -> TelegramEntitySy
         raise FileNotFoundError(f"Missing Telegram raw capture for {date} in {raw_dir}")
 
     rows = _load_raw_updates(updates_path)
+    allowed_supergroups = set(load_telegram_config(paths).allowed_supergroup_chat_ids)
     created_at = _created_at(rows, date)
     person_rows: list[dict[str, Any]] = []
     identity_rows: list[dict[str, Any]] = []
@@ -251,7 +253,10 @@ def sync_telegram_entities(paths: RecallPaths, *, date: str) -> TelegramEntitySy
 
     for row in rows:
         payload = _payload(row)
-        chats.append(_chat(payload))
+        chat = _chat(payload)
+        if not is_allowed_telegram_chat(chat, allowed_supergroup_chat_ids=allowed_supergroups):
+            continue
+        chats.append(chat)
         for user in payload.get("users") or []:
             if isinstance(user, dict) and user.get("id") is not None:
                 users_by_id[str(user["id"])] = user

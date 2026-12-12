@@ -4,6 +4,7 @@ import os
 import tomllib
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
 from recall.storage.paths import RecallPaths
 
@@ -20,6 +21,24 @@ class TelegramSourceConfig:
     tdlib_state_dir: str = "data/state/telegram/tdlib"
     tdlib_library_path: str | None = None
     tdlib_log_verbosity_level: int = 0
+    allowed_supergroup_chat_ids: tuple[int, ...] = ()
+
+
+def is_allowed_telegram_chat(
+    chat: dict[str, Any] | None,
+    *,
+    allowed_supergroup_chat_ids: tuple[int, ...] | set[int] = (),
+    chat_id: int | None = None,
+) -> bool:
+    """Allow private DMs and basic groups; deny supergroups/channels unless whitelisted."""
+    if not isinstance(chat, dict):
+        return True
+    chat_type = chat.get("type")
+    type_name = str(chat_type.get("@type") or "") if isinstance(chat_type, dict) else ""
+    if type_name == "chatTypeSupergroup":
+        resolved_id = chat.get("id") if chat.get("id") is not None else chat_id
+        return resolved_id is not None and int(resolved_id) in allowed_supergroup_chat_ids
+    return True
 
 
 def resolve_tdlib_state_dir(paths: RecallPaths, state_dir: str) -> Path:
@@ -64,4 +83,7 @@ def load_telegram_config(paths: RecallPaths) -> TelegramSourceConfig:
             )
         ),
         tdlib_log_verbosity_level=int(data.get("tdlib_log_verbosity_level", 0)),
+        allowed_supergroup_chat_ids=tuple(
+            int(chat_id) for chat_id in (data.get("allowed_supergroup_chat_ids") or [])
+        ),
     )

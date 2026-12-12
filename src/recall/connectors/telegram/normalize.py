@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Any
 
 from recall.connectors.telegram.capture import parse_date, raw_capture_paths
+from recall.connectors.telegram.config import is_allowed_telegram_chat, load_telegram_config
 from recall.entities.enrich import enrich_events_with_people
 from recall.normalize.artifacts import NormalizedArtifact, RemoteLocator
 from recall.normalize.events import NormalizedEvent, RawReference
@@ -542,6 +543,7 @@ def normalize_telegram_day(paths: RecallPaths, *, date: str) -> tuple[Path, Path
         raise FileNotFoundError(f"Missing Telegram raw capture for {date} in {raw_dir}")
 
     rows = _load_raw_updates(updates_path)
+    allowed_supergroups = set(load_telegram_config(paths).allowed_supergroup_chat_ids)
     view = _self_view(rows)
     events: list[NormalizedEvent] = []
     artifacts: list[NormalizedArtifact] = []
@@ -555,6 +557,12 @@ def normalize_telegram_day(paths: RecallPaths, *, date: str) -> tuple[Path, Path
         chat_id = message.get("chat_id")
         message_id = message.get("id")
         if chat_id is None or message_id is None:
+            continue
+        if not is_allowed_telegram_chat(
+            _chat(payload),
+            allowed_supergroup_chat_ids=allowed_supergroups,
+            chat_id=int(chat_id),
+        ):
             continue
 
         timestamp = _to_iso(message.get("date"), str(row.get("received_at") or f"{date}T00:00:00Z"))

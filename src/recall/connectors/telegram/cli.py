@@ -249,6 +249,7 @@ def capture_telegram_history_command(
             before=before,
             timezone_name=timezone_name,
             chat_ids=list(chat_id) if chat_id else None,
+            allowed_supergroup_chat_ids=config.allowed_supergroup_chat_ids,
             include_archive=include_archive,
             progress_cb=lambda line: typer.echo(line, err=True),
         )

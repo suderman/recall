@@ -230,11 +230,18 @@ def _rebuild(
             migrate_database(staging)
         config_hashes = {
             str(path): file_hash(path)
-            for path in sorted(inputs.entity_resolution_config.glob("*.toml"))
+            for path in sorted(
+                [
+                    *inputs.entity_resolution_config.glob("*.toml"),
+                    *inputs.sources_config.glob("*.toml"),
+                ]
+            )
         }
-        # Only staging writes normalized/entity state; raw paths point to read-only inputs.
+        # Only staging writes normalized/entity state; raw/source config point to read-only inputs.
         if inputs.raw.exists():
             staging = replace(staging, raw=inputs.raw)
+        if inputs.sources_config.exists():
+            staging = replace(staging, sources_config=inputs.sources_config)
         try:
             for source in sources:
                 capture_dirs = _raw_inputs(inputs, source) if source in RAW_SOURCES else []
