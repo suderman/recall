@@ -126,6 +126,8 @@ def capture_slack(
         typer.echo(f"cursor_before={incremental_result.cursor_before or '-'}")
         typer.echo(f"window_oldest={incremental_result.oldest}")
         typer.echo(f"window_latest={incremental_result.latest}")
+        typer.echo(f"history_oldest={incremental_result.history_oldest or '-'}")
+        typer.echo(f"threads_rechecked={incremental_result.threads_rechecked}")
         typer.echo(f"stored_messages={incremental_result.stored_messages}")
         typer.echo(
             "dates_written="

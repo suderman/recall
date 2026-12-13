@@ -140,8 +140,10 @@ recall capture slack --date 2026-03-31
 recall state show slack
 ```
 
-Capture also records the people it sees. History is limited by what the token can
-read and by Slack retention. For a past range, backfill into a separate root and
+Capture also records the people it sees. Incremental capture reads history from 14
+days before its cursor so it can collect new replies in threads started earlier;
+a reply to a thread whose first message is older than that is missed. History is
+limited by what the token can read and by Slack retention. For a past range, backfill into a separate root and
 replay it:
 
 ```bash

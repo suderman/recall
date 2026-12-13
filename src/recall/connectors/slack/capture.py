@@ -14,6 +14,9 @@ from recall.storage.state import ConnectorCursor, set_connector_cursor
 
 DATE_PATTERN = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 SLACK_CURSOR_KEY = "latest_message_ts"
+# Replies to threads whose parent is this much older than the cursor are not seen
+# by incremental capture. About 1% of Slack replies since 2023 came later than this.
+SLACK_THREAD_LOOKBACK_DAYS = 14
 
 
 class SlackCaptureClient(Protocol):
@@ -62,6 +65,8 @@ class SlackIncrementalCaptureResult:
     dates_written: list[str]
     stored_messages: int
     cursor_updated: bool
+    history_oldest: str | None = None
+    threads_rechecked: int = 0
 
 
 def parse_date(value: str) -> date_type:
@@ -191,6 +196,24 @@ def should_expand_thread(message: dict[str, Any]) -> bool:
     return bool(message.get("reply_count") and message.get("ts"))
 
 
+def ts_in_window(value: str | None, *, oldest: str, latest: str, inclusive: bool) -> bool:
+    key = ts_sort_key(value)
+    lower = ts_sort_key(oldest)
+    if key < lower or (key == lower and not inclusive):
+        return False
+    return key <= ts_sort_key(latest)
+
+
+def has_reply_since(message: dict[str, Any], *, oldest: str, inclusive: bool) -> bool:
+    """Whether an older thread may hold replies inside the window; unknown counts as yes."""
+    latest_reply = message.get("latest_reply")
+    if not latest_reply:
+        return True
+    key = ts_sort_key(str(latest_reply))
+    lower = ts_sort_key(oldest)
+    return key > lower or (inclusive and key == lower)
+
+
 def ts_sort_key(value: str | None) -> Decimal:
     try:
         return Decimal(str(value or "0"))
@@ -267,7 +290,15 @@ def collect_slack_window(
     latest: str,
     include_archived: bool = False,
     inclusive: bool = True,
+    history_oldest: str | None = None,
 ) -> SlackWindowCapture:
+    """Collect messages in the window and the replies of threads started in it.
+
+    With history_oldest, history is read from that earlier point too, so a thread
+    whose parent predates the window but whose latest reply falls inside it is
+    expanded. Only messages inside the window are kept, which also keeps every
+    stored reply at or before latest.
+    """
     auth = client.auth_test()
     users = client.list_users()
     user_lookup = build_user_lookup(users)
@@ -283,6 +314,8 @@ def collect_slack_window(
         "stored_messages": 0,
         "threads_expanded": 0,
     }
+    if history_oldest is not None:
+        stats["threads_rechecked"] = 0
 
     conversation_rows: list[dict[str, Any]] = []
     message_rows: list[dict[str, Any]] = []
@@ -295,19 +328,77 @@ def collect_slack_window(
         stats["checked"] += 1
         # Preserve raw messages, including attachment-only and scheduled details.
         history = client.fetch_history(
-            conversation["id"], oldest=oldest, latest=latest, inclusive=inclusive
+            conversation["id"],
+            oldest=history_oldest if history_oldest is not None else oldest,
+            latest=latest,
+            inclusive=inclusive if history_oldest is None else True,
         )
 
         if not history:
             continue
 
         history.sort(key=lambda message: ts_sort_key(message.get("ts")))
-        stats["active"] += 1
-        stats["top_level_messages"] += len(history)
-
         label = conversation_label(conversation, user_lookup)
         kind = conversation_kind(conversation)
+        conversation_messages: list[dict[str, Any]] = []
+        top_level_count = 0
 
+        for message in history:
+            is_new = history_oldest is None or ts_in_window(
+                str(message.get("ts")), oldest=oldest, latest=latest, inclusive=inclusive
+            )
+            if is_new:
+                top_level_count += 1
+                conversation_messages.append(
+                    {
+                        "conversation_id": conversation["id"],
+                        "conversation_label": label,
+                        "conversation_kind": kind,
+                        "captured_via": "history",
+                        "parent_ts": None,
+                        "message": message,
+                    }
+                )
+
+            if not should_expand_thread(message):
+                continue
+            if not is_new:
+                if not has_reply_since(message, oldest=oldest, inclusive=inclusive):
+                    continue
+                stats["threads_rechecked"] += 1
+            thread_rows = [
+                reply
+                for reply in client.fetch_replies(conversation["id"], ts=str(message["ts"]))
+                if reply.get("ts") != message.get("ts")
+                and (
+                    history_oldest is None
+                    or ts_in_window(
+                        str(reply.get("ts")), oldest=oldest, latest=latest, inclusive=inclusive
+                    )
+                )
+            ]
+            thread_rows.sort(key=lambda reply: ts_sort_key(reply.get("ts")))
+
+            if thread_rows:
+                stats["threads_expanded"] += 1
+                for reply in thread_rows:
+                    conversation_messages.append(
+                        {
+                            "conversation_id": conversation["id"],
+                            "conversation_label": label,
+                            "conversation_kind": kind,
+                            "captured_via": "thread",
+                            "parent_ts": message.get("ts"),
+                            "message": reply,
+                        }
+                    )
+
+        if not conversation_messages:
+            continue
+
+        stats["active"] += 1
+        stats["top_level_messages"] += top_level_count
+        message_rows.extend(conversation_messages)
         conversation_rows.append(
             {
                 "id": conversation["id"],
@@ -320,43 +411,9 @@ def collect_slack_window(
                 "is_private": bool(conversation.get("is_private")),
                 "other_user_id": conversation.get("user"),
                 "purpose": conversation.get("purpose", {}).get("value"),
-                "top_level_message_count": len(history),
+                "top_level_message_count": top_level_count,
             }
         )
-
-        for message in history:
-            message_rows.append(
-                {
-                    "conversation_id": conversation["id"],
-                    "conversation_label": label,
-                    "conversation_kind": kind,
-                    "captured_via": "history",
-                    "parent_ts": None,
-                    "message": message,
-                }
-            )
-
-            if should_expand_thread(message):
-                thread_rows = [
-                    reply
-                    for reply in client.fetch_replies(conversation["id"], ts=str(message["ts"]))
-                    if reply.get("ts") != message.get("ts")
-                ]
-                thread_rows.sort(key=lambda reply: ts_sort_key(reply.get("ts")))
-
-                if thread_rows:
-                    stats["threads_expanded"] += 1
-                    for reply in thread_rows:
-                        message_rows.append(
-                            {
-                                "conversation_id": conversation["id"],
-                                "conversation_label": label,
-                                "conversation_kind": kind,
-                                "captured_via": "thread",
-                                "parent_ts": message.get("ts"),
-                                "message": reply,
-                            }
-                        )
 
     message_rows.sort(
         key=lambda row: (
@@ -594,7 +651,10 @@ def capture_slack_incremental(
     since: str | None,
     until: str | None,
     include_archived: bool = False,
+    thread_lookback_days: int = SLACK_THREAD_LOOKBACK_DAYS,
 ) -> SlackIncrementalCaptureResult:
+    if thread_lookback_days < 0:
+        raise ValueError("Thread lookback must not be negative")
     paths.ensure_directories()
 
     if cursor_before is None and since is None:
@@ -612,6 +672,12 @@ def capture_slack_incremental(
         if until is not None
         else f"{datetime.now().timestamp():.3f}"
     )
+    # Read history from before the cursor to find older threads with new replies.
+    history_oldest = (
+        f"{ts_sort_key(oldest) - thread_lookback_days * 86400:.6f}"
+        if thread_lookback_days
+        else None
+    )
     capture = collect_slack_window(
         client,
         account=account,
@@ -619,6 +685,7 @@ def capture_slack_incremental(
         latest=latest,
         include_archived=include_archived,
         inclusive=cursor_before is None,
+        history_oldest=history_oldest,
     )
 
     messages_by_date: dict[str, list[dict[str, Any]]] = {}
@@ -669,4 +736,6 @@ def capture_slack_incremental(
         dates_written=dates_written,
         stored_messages=capture.stats["stored_messages"],
         cursor_updated=cursor_updated,
+        history_oldest=history_oldest,
+        threads_rechecked=capture.stats.get("threads_rechecked", 0),
     )
