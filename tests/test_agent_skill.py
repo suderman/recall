@@ -29,7 +29,9 @@ def wrapper(tmp_path: Path) -> tuple[Path, Path, dict[str, str]]:
     ssh.write_text(nix.read_text())
     ssh.chmod(0o755)
     (tmp_path / "home" / ".local" / "share" / "recall" / "archive" / "data").mkdir(parents=True)
-    environment = {**os.environ, "PATH": f"{commands}:{os.environ['PATH']}"}
+    # A dev shell or installed Recall must not stand in for the stubs.
+    path = [d for d in os.environ["PATH"].split(":") if not (Path(d) / "recall").exists()]
+    environment = {**os.environ, "PATH": ":".join([str(commands), *path])}
     environment["RECALL_ROOT"] = str(tmp_path / "wrong archive")
     environment["HOME"] = str(tmp_path / "home")
     return installed / "scripts" / "lookup.sh", root, environment
@@ -65,6 +67,27 @@ def test_skill_wrapper_quotes_arguments_and_uses_its_checkout(
         str(tmp_path / "home" / ".local" / "share" / "recall" / "archive"),
     ]
     assert not (tmp_path / "must-not-exist").exists()
+
+
+@pytest.mark.parametrize("command", ["person", "waiting"])
+def test_skill_wrapper_prefers_the_installed_recall(
+    wrapper: tuple[Path, Path, dict[str, str]], tmp_path: Path, command: str
+) -> None:
+    script, _, environment = wrapper
+    recall = tmp_path / "commands" / "recall"
+    shutil.copy(tmp_path / "commands" / "nix", recall)
+    (tmp_path / "commands" / "nix").write_text("#!/bin/sh\nexit 1\n")
+    result = subprocess.run(
+        ["bash", str(script), command, "--json"],
+        cwd=tmp_path,
+        env=environment,
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    archive = str(tmp_path / "home" / ".local" / "share" / "recall" / "archive")
+    prefix = [] if command == "waiting" else ["search"]
+    assert json.loads(result.stdout) == [*prefix, command, "--json", "--root", archive]
 
 
 @pytest.mark.parametrize(

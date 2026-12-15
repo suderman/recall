@@ -26,10 +26,14 @@ if [ ! -d "$archive/data" ]; then
   remote=$(printf "%q " "${checkout#"$HOME"/}/skills/recall-history/scripts/lookup.sh" "$@")
   exec ssh -o BatchMode=yes "${RECALL_HOST:-bot}" "RECALL_ON_HOST=1 bash $remote"
 fi
+if [ "$1" != waiting ]; then
+  set -- search "$@"
+fi
+# Prefer the installed package, the version that captures and indexes the archive.
+# Nothing roots the dev shell, so garbage collection can delete it.
+if command -v recall >/dev/null; then
+  exec recall "$@" --root "$archive"
+fi
 # The dev shell runs checkout source relative to the working directory.
 cd -- "$checkout"
-if [ "$1" = waiting ]; then
-  # Reads the replays beside the archive and asks notmuch about email.
-  exec nix develop --offline "$checkout" -c recall "$@" --root "$archive"
-fi
-exec nix develop --offline "$checkout" -c recall search "$@" --root "$archive"
+exec nix develop --offline "$checkout" -c recall "$@" --root "$archive"

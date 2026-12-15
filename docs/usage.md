@@ -121,10 +121,11 @@ what-happened questions, and what is waiting on you, through read-only `search` 
 ln -s "$PWD/skills/recall-history" ~/.agents/skills/recall-history
 ```
 
-Its wrapper runs this checkout's code against the main archive and refuses
-capture, indexing and root overrides. It is a guard rail, not a sandbox. On a
-host without the archive, it runs the same script on `RECALL_HOST` (default
-`bot`) over SSH, from the checkout at the same path under the home directory.
+Its wrapper runs the installed `recall`, or this checkout's dev shell where none
+is installed, against the main archive and refuses capture, indexing and root
+overrides. It is a guard rail, not a sandbox. On a host without the archive, it
+runs the same script on `RECALL_HOST` (default `bot`) over SSH, from the
+checkout at the same path under the home directory.
 
 ## Sources
 
