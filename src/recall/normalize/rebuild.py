@@ -22,7 +22,7 @@ from recall.connectors.gmessages.normalize import normalize_gmessages_day, sync_
 from recall.connectors.slack.entities import sync_slack_entities
 from recall.connectors.slack.normalize import normalize_slack_day
 from recall.connectors.telegram.entities import sync_telegram_entities
-from recall.connectors.telegram.normalize import normalize_telegram_day
+from recall.connectors.telegram.normalize import normalize_telegram_day, only_skipped_updates
 from recall.entities.observations import retain_labels
 from recall.normalize.artifacts import NormalizedArtifact, RemoteLocator
 from recall.normalize.events import NormalizedEvent, RawReference
@@ -297,8 +297,13 @@ def _rebuild(
                             sync(staging, date=directory.name)
                             normalize(staging, date=directory.name)
                             normalized = read_jsonl(staging.normalized_event_path(directory.name))
-                            if read_jsonl(directory / filename) and not any(
-                                row["source"] == source for row in normalized
+                            if (
+                                read_jsonl(directory / filename)
+                                and not any(row["source"] == source for row in normalized)
+                                and not (
+                                    source == "telegram"
+                                    and only_skipped_updates(staging, date=directory.name)
+                                )
                             ):
                                 unsupported_days.add(directory.name)
                         day_set = set(days)

@@ -535,6 +535,27 @@ def _reply_tags(
     )
 
 
+def only_skipped_updates(paths: RecallPaths, *, date: str) -> bool:
+    """Whether DATE's capture holds nothing to keep: updates without a message, and messages
+    in supergroups or channels that are not allowed. A quiet night looks like this."""
+    _, updates_path = raw_capture_paths(paths, date)
+    allowed_supergroups = set(load_telegram_config(paths).allowed_supergroup_chat_ids)
+    for row in _load_raw_updates(updates_path):
+        payload = row.get("payload")
+        if not isinstance(payload, dict) or not str(payload.get("@type")).startswith("update"):
+            return False
+        if payload["@type"] != "updateNewMessage":
+            continue
+        chat_id = _message(payload).get("chat_id")
+        if chat_id is None or is_allowed_telegram_chat(
+            _chat(payload),
+            allowed_supergroup_chat_ids=allowed_supergroups,
+            chat_id=int(chat_id),
+        ):
+            return False
+    return True
+
+
 def normalize_telegram_day(paths: RecallPaths, *, date: str) -> tuple[Path, Path]:
     parse_date(date)
     paths.ensure_directories()

@@ -22,12 +22,18 @@ def observed_labels(
     if database.exists():
         with closing(sqlite3.connect(database.resolve().as_uri() + "?mode=ro", uri=True)) as db:
             db.execute("BEGIN")
-            for identity, value, label in db.execute(
-                "SELECT identity_id,value,label FROM identities"
-            ):
-                labels[identity] = {item for item in (value, label) if item}
-            for identity, value in db.execute("SELECT identity_id,value FROM identity_aliases"):
-                labels.setdefault(identity, set()).add(value)
+            # A replay keeps no database of its own, but sqlite3 leaves an empty file behind
+            # when someone queries the path.
+            tables = {
+                row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type='table'")
+            }
+            if tables:
+                for identity, value, label in db.execute(
+                    "SELECT identity_id,value,label FROM identities"
+                ):
+                    labels[identity] = {item for item in (value, label) if item}
+                for identity, value in db.execute("SELECT identity_id,value FROM identity_aliases"):
+                    labels.setdefault(identity, set()).add(value)
     if snapshot.exists():
         for row in read_jsonl(snapshot):
             try:

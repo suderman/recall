@@ -121,6 +121,39 @@ def test_unsupported_is_not_empty(tmp_path):
     assert not output.normalized_event_path("2026-03-31").exists()
 
 
+def test_quiet_night_is_captured_empty_until_something_unreadable(tmp_path):
+    inputs, output = _workspaces(tmp_path)
+    path = inputs.raw_capture_dir("telegram", "2026-03-31") / "updates.jsonl"
+    channel_post = {
+        "@type": "updateNewMessage",
+        "chat": {"id": -1001, "type": {"@type": "chatTypeSupergroup", "is_channel": True}},
+        "message": {"id": 1, "chat_id": -1001, "content": {"@type": "messageText"}},
+    }
+    quiet = [{"payload": {"@type": "updateUserStatus", "user_id": 1}}, {"payload": channel_post}]
+    write_jsonl(path, quiet)
+    assert _run(inputs, output)[0]["status"] == "captured-empty"
+    for unreadable in (
+        {"@type": "updateNewMessage", "message": {"content": {}}},
+        {"@type": "updateNewMessage", "message": {"chat_id": 42, "content": {}}},
+        {"@type": "unknown"},
+    ):
+        write_jsonl(path, [*quiet, {"payload": unreadable}])
+        assert _run(inputs, output)[0]["status"] == "unsupported"
+
+
+def test_empty_database_file_in_a_replay_is_ignored(tmp_path):
+    inputs, output = _workspaces(tmp_path)
+    path = _telegram(inputs, capture_day="2026-03-31")
+    rows = read_jsonl(path)
+    for row in rows:
+        row["payload"]["message"]["sender_id"] = {"@type": "messageSenderUser", "user_id": 7}
+    write_jsonl(path, rows)
+    output.ensure_directories()
+    output.database.touch()
+    assert _run(inputs, output)[0]["status"] == "success"
+    assert (output.state / "rebuild/identity-labels.jsonl").exists()
+
+
 def test_reject_overlapping_roots_and_unknown_sources(tmp_path):
     inputs, output = _workspaces(tmp_path)
     with pytest.raises(ValueError, match="non-overlapping"):
