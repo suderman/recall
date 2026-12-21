@@ -19,6 +19,11 @@ from recall.connectors.calendar.normalize import normalize_calendar_day
 from recall.connectors.email.entities import sync_email_entities
 from recall.connectors.email.normalize import normalize_email_day
 from recall.connectors.gmessages.normalize import normalize_gmessages_day, sync_gmessages_entities
+from recall.connectors.immich.normalize import normalize_immich_day, sync_immich_entities
+from recall.connectors.message_photos.normalize import (
+    normalize_message_photos_day,
+    sync_message_photos_entities,
+)
 from recall.connectors.slack.entities import sync_slack_entities
 from recall.connectors.slack.normalize import normalize_slack_day
 from recall.connectors.telegram.entities import sync_telegram_entities
@@ -42,10 +47,23 @@ RAW_SOURCES = {
     "bluebubbles": (normalize_bluebubbles_day, sync_bluebubbles_entities, "events.jsonl"),
     "telegram": (normalize_telegram_day, sync_telegram_entities, "updates.jsonl"),
     "gmessages": (normalize_gmessages_day, sync_gmessages_entities, "messages.jsonl"),
+    "immich": (normalize_immich_day, sync_immich_entities, "assets.jsonl"),
+    "message-photo": (
+        normalize_message_photos_day,
+        sync_message_photos_entities,
+        "photos.jsonl",
+    ),
 }
 # Checks that a capture day with rows but no events holds nothing Recall would keep.
 QUIET_DAYS = {"bluebubbles": only_status_events, "telegram": only_skipped_updates}
 SOURCES = (*RAW_SOURCES, "email", "calendar")
+PHOTO_SOURCES = ("immich", "message-photo")
+# Sources every journal packet reports coverage for. Photos are optional, so a packet
+# reports them only when a replay it reads covers them.
+JOURNAL_SOURCES = tuple(source for source in SOURCES if source not in PHOTO_SOURCES)
+# A later observation can supersede every row of a capture day, so an empty
+# normalization there is not an unsupported capture.
+SUPERSEDING_SOURCES = frozenset(PHOTO_SOURCES)
 
 
 def date_range(first: str, last: str) -> list[str]:
@@ -300,7 +318,8 @@ def _rebuild(
                             normalize(staging, date=directory.name)
                             normalized = read_jsonl(staging.normalized_event_path(directory.name))
                             if (
-                                read_jsonl(directory / filename)
+                                source not in SUPERSEDING_SOURCES
+                                and read_jsonl(directory / filename)
                                 and not any(row["source"] == source for row in normalized)
                                 and not (
                                     source in QUIET_DAYS

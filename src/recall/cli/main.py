@@ -48,6 +48,8 @@ from recall.connectors.bluebubbles.cli import (
 from recall.connectors.calendar.cli import normalize_calendar
 from recall.connectors.email.cli import normalize_email, sync_email_entities
 from recall.connectors.gmessages.cli import capture_gmessages_command
+from recall.connectors.immich.cli import capture_immich_command
+from recall.connectors.message_photos.cli import capture_message_photos_command
 from recall.connectors.slack.cli import (
     capture_slack,
     normalize_slack,
@@ -188,6 +190,8 @@ def version() -> None:
 
 capture_app.command("slack")(capture_slack)
 capture_app.command("gmessages")(capture_gmessages_command)
+capture_app.command("immich")(capture_immich_command)
+capture_app.command("message-photos")(capture_message_photos_command)
 bluebubbles_capture_app.command("serve")(serve_bluebubbles)
 bluebubbles_capture_app.command("recover")(recover_bluebubbles)
 telegram_capture_app.command("drain")(drain_telegram_pending)

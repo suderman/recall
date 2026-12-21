@@ -15,6 +15,7 @@
         runtimeDeps = with pythonPackages; [
           fastapi
           httpx
+          pillow
           python-dotenv
           sqlalchemy
           typer
@@ -49,6 +50,7 @@
             wrapProgram "$out/bin/recall" \
               --set-default PYTHONTZPATH "/etc/zoneinfo:${pkgs.tzdata}/share/zoneinfo" \
               --set-default TELEGRAM_TDLIB_LIBRARY_PATH "${pkgs.tdlib}/lib/libtdjson.so" \
+              --set-default RECALL_PLACES_DIR "${pkgs.immich.geodata}" \
               --prefix LD_LIBRARY_PATH : "${pkgs.lib.makeLibraryPath [ pkgs.tdlib ]}"
             # notmuch and khal come from the caller's PATH, matching the user's own config.
             install -Dm755 ${./examples/nightly.sh} "$out/bin/recall-nightly"

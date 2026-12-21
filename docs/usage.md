@@ -213,6 +213,42 @@ Recall copies the rows that changed, with no network access of its own:
 recall capture gmessages --store ~/.local/share/recall/gmessages
 ```
 
+### Photos
+
+Recall reads your own photos from Immich and the photos in BlueBubbles messages.
+It never saves an image. Set these in the root's `.env`:
+
+- `IMMICH_URL` and `IMMICH_API_KEY`, for a key made in Immich with only
+  `asset.read`, `asset.view` and `user.read` (`person.read` and `server.about` are
+  allowed too). Recall refuses a key that can do anything else.
+- `RECALL_VISION_URL`, an Ollama server that describes photos, such as
+  `http://desktop:11434`. `RECALL_VISION_MODEL` defaults to
+  `mistral-small3.2:24b`. Without it, library photos keep only time, place, camera,
+  people, tags and description, and message photos are not read at all.
+
+```bash
+recall capture immich --root /path/to/root --from 2026-12-09 --to 2026-12-11
+recall capture message-photos --root /path/to/root --from 2026-12-09 --to 2026-12-11 \
+  --messages /path/to/replays/bluebubbles --bluebubbles-root /path/to/bluebubbles
+recall rebuild --root /path/to/root --output-root /path/to/replays/photos \
+  --from 2026-12-09 --to 2026-12-11 --timezone America/Edmonton \
+  --source immich --source message-photo
+```
+
+Library capture keeps your own timeline photos and videos, at most 31 days, 2,000
+assets and 10 minutes a run, on Immich 3.x and 4.x. Up to 40 photos a day are
+described; videos are not. Message capture reads JPEG, PNG and WebP attachments up
+to 25 MB, at most 200 images and 10 minutes a run. Both skip what they already have.
+
+Coordinates name the city from an offline GeoNames list (`RECALL_PLACES_DIR`, set by
+the Nix package) and are never saved. Immich people become identities of their own,
+never linked to Recall people unless you link them in `manual.toml`.
+
+The nightly captures both for the last seven days when they are configured, and
+adds them to search and the journal. The journal model gets the times, cities,
+names and descriptions, never a photo. A photo failure never fails the nightly;
+`nightly.log` records `photos=ok`, `failed` or `off`.
+
 ### Email and calendar
 
 Email is read from notmuch and calendar from khal at replay time; nothing is
@@ -271,15 +307,17 @@ each footnote points at real evidence, not that the prose is right.
 
 ### Choosing what the model sees
 
-`--select default` applies the `default-v3` rule to each day:
+`--select default` applies the `default-v4` rule to each day:
 
 1. Drop text that looks like a credential (passwords, API keys, tokens, private
    keys).
 2. Keep every other non-email event.
 3. Drop email tagged `bulk`, `marketing`, `automated`, `transactional` or
    `empty_body`.
-4. While the request is over budget, drop the largest remaining email, then the
-   largest remaining other events.
+4. Keep at most 40 photos from your library and 40 from messages: described,
+   favorite and named ones first, then an even spread over the day.
+5. While the request is over budget, drop the largest remaining email, then
+   photos, then the largest remaining other events.
 
 Text is never truncated. The rule and each omission are saved with the revision,
 and the entry's Evidence section states how many events were left out. The budget

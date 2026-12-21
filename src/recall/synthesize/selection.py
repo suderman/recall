@@ -8,9 +8,11 @@ import sys
 from collections.abc import Callable
 from pathlib import Path
 
+from recall.normalize.rebuild import PHOTO_SOURCES
+from recall.photos.caption import PER_DAY, sample
 from recall.synthesize.journal import _load_packet, model_input
 
-RULE = "default-v3"
+RULE = "default-v4"
 # Checked in order; the first matching tag names the omission reason.
 DROPPED_EMAIL_TAGS = ("bulk", "marketing", "automated", "transactional", "empty_body")
 # Text that looks like a credential never leaves the machine, whatever its source.
@@ -31,11 +33,12 @@ def default_selection(
 ) -> tuple[list[str], dict[str, str]]:
     """Keep non-email evidence and personal mail; drop the largest mail first to fit.
 
-    Drops credential-like text from any source and never truncates text. When the
-    remaining email is gone and the day still does not fit, drops the largest other
-    events, so a busy chat day degrades instead of failing. Raises only when no
-    selection fits. ``measure`` sizes the request actually sent; by default that is
-    the encoded view.
+    Drops credential-like text from any source and never truncates text. Keeps at most
+    PER_DAY photos of each photo source: described, favorite and named ones first, then
+    an even spread. When the remaining email is gone and the day still does not fit,
+    drops photos and then the largest other events, so a busy chat day degrades instead
+    of failing. Raises only when no selection fits. ``measure`` sizes the request
+    actually sent; by default that is the encoded view.
     """
     _, events = _load_packet(directory)
     omitted: dict[str, str] = {}
@@ -50,15 +53,40 @@ def default_selection(
         else:
             kept.append(row)
 
+    for source in PHOTO_SOURCES:
+        photos = [row for row in kept if row["source"] == source]
+        chosen = {
+            row["event_id"]
+            for row in sample(
+                photos,
+                key=lambda row: (row["timestamp"], row["event_id"]),
+                first=lambda row: any(
+                    (row.get("raw_fragment") or {}).get(name)
+                    for name in ("captioned", "favorite", "people")
+                ),
+                limit=PER_DAY,
+            )
+        }
+        for row in photos:
+            if row["event_id"] not in chosen:
+                omitted[row["event_id"]] = "photo_sample"
+
     def by_size(rows):
         return sorted(
             rows, key=lambda row: (len(json.dumps(row, ensure_ascii=False)), row["event_id"])
         )
 
-    # Popped from the end: other sources go last, the largest email goes first.
-    removable = by_size(row for row in kept if row["source"] != "email") + by_size(
-        row for row in kept if row["source"] == "email"
-    )
+    # Popped from the end: the largest email goes first, then photos, then the rest.
+    rank = {"email": 2, **dict.fromkeys(PHOTO_SOURCES, 1)}
+    removable = [
+        row
+        for place in (0, 1, 2)
+        for row in by_size(
+            row
+            for row in kept
+            if row["event_id"] not in omitted and rank.get(row["source"], 0) == place
+        )
+    ]
     while True:
         selected = [row["event_id"] for row in kept if row["event_id"] not in omitted]
         content, summary = model_input(directory, event_ids=selected, max_bytes=sys.maxsize)

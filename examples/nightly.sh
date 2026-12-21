@@ -8,6 +8,10 @@
 #   replays/<name>/   rebuilt normalized days; every one is indexed
 #   nightly.log       one line per run, kept across reboots
 #
+# Photos are optional and never fail the run; nightly.log says how they went. An
+# IMMICH_API_KEY in archive/.env adds your own library, and RECALL_VISION_URL there
+# adds descriptions and the photos in BlueBubbles messages.
+#
 # With no arguments it journals each of the last RECALL_CATCHUP_DAYS days (default 7)
 # that has no entry yet, so a missed or failed night heals on the next run. Pass
 # YYYY-MM-DD arguments to journal exactly those days instead.
@@ -39,11 +43,12 @@ else
 fi
 
 status=0
+photos=off
 mkdir -p "$home"
 # recall-refresh shares this lock; wait for a running refresh rather than overlap it.
 exec 9>"$home/update.lock"
 flock 9
-trap 'rc=$?; printf "%s exit=%s days=%s\n" "$(date -Is)" "$rc" "${days[*]:--}" >>"$home/nightly.log"' EXIT
+trap 'rc=$?; printf "%s exit=%s days=%s photos=%s\n" "$(date -Is)" "$rc" "${days[*]:--}" "$photos" >>"$home/nightly.log"' EXIT
 
 june_pick=0
 [[ -z ${PI_CODING_AGENT_DIR-} ]] && command -v june >/dev/null && june_pick=1
@@ -115,6 +120,36 @@ if [[ -d $archive/data/raw/gmessages ]]; then
   fi
   journal_roots+=(--include-root "$home/replays/gmessages")
 fi
+
+# Photos: look back a week, since a phone can upload late. A failure is retried the
+# next night from the saved evidence, so it warns without failing the run.
+configured() { [[ -f $archive/.env ]] && grep -Eq "^(export )?$1=.+" "$archive/.env"; }
+photo_first=$(TZ=$tz date -d "$today -$catchup day" +%F)
+photo_sources=()
+photo_failed() {
+  photos=failed
+  echo "recall-nightly: $1 failed; continuing without new photos from it" >&2
+}
+if configured IMMICH_API_KEY; then
+  photos=ok
+  photo_sources+=(--source immich)
+  recall capture immich --root "$archive" --from "$photo_first" --to "$today" \
+    --timezone "$tz" || photo_failed "Immich capture"
+fi
+if configured RECALL_VISION_URL && [[ -d $home/replays/bluebubbles/data ]]; then
+  [[ $photos == failed ]] || photos=ok
+  photo_sources+=(--source message-photo)
+  recall capture message-photos --root "$archive" --messages "$home/replays/bluebubbles" \
+    --bluebubbles-root "$home/bluebubbles" --from "$photo_first" --to "$today" ||
+    photo_failed "message photo capture"
+fi
+if ((${#photo_sources[@]})); then
+  recall rebuild --root "$archive" --output-root "$home/replays/photos" \
+    --from "$photo_first" --to "$today" --timezone "$tz" "${photo_sources[@]}" ||
+    photo_failed "photo replay"
+fi
+[[ ! -d $home/replays/photos/data/normalized ]] ||
+  journal_roots+=(--include-root "$home/replays/photos")
 
 # Later include roots win identical event IDs; order by name for stability.
 index_roots=()

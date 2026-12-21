@@ -158,6 +158,53 @@ def test_journal_days_repick_and_retry_when_a_login_is_exhausted(tmp_path):
     assert "retrying on another Pi login" in result.stderr
 
 
+def _photo_setup(tmp_path, env):
+    archive = tmp_path / "recall/archive"
+    archive.mkdir(parents=True, exist_ok=True)
+    (archive / ".env").write_text(env)
+    (tmp_path / "recall/replays/bluebubbles/data").mkdir(parents=True)
+    # The stub does not replay; the real command creates this.
+    (tmp_path / "recall/replays/photos/data/normalized").mkdir(parents=True)
+
+
+def test_photos_look_back_a_week_and_feed_the_journal(tmp_path):
+    _photo_setup(tmp_path, "IMMICH_API_KEY=x\nRECALL_VISION_URL=http://vision.test\n")
+    result, lines, log = _nightly(tmp_path, "2026-10-12")
+    assert result.returncode == 0, result.stderr
+    today = datetime.now(ZoneInfo("America/Edmonton")).date()
+    window = f"--from {today - timedelta(days=7)} --to {today}"
+    photos = [line for line in lines if "immich" in line or "message-photo" in line]
+    assert [line.split()[:2] for line in photos] == [
+        ["capture", "immich"],
+        ["capture", "message-photos"],
+        ["rebuild", "--root"],
+    ]
+    assert all(window in line for line in photos)
+    assert "--source immich --source message-photo" in photos[2]
+    assert "replays/photos" in next(line for line in lines if line.startswith("journal"))
+    assert "photos=ok" in log
+
+
+def test_photo_failure_is_logged_but_never_fails_the_night(tmp_path):
+    _photo_setup(tmp_path, "IMMICH_API_KEY=x\nRECALL_VISION_URL=http://vision.test\n")
+    result, lines, log = _nightly(tmp_path, "2026-10-12", failed_stage="capture", sources=())
+    assert result.returncode == 0, result.stderr
+    assert "Immich capture failed" in result.stderr
+    assert _journal_days(lines) == ["2026-10-12"]
+    assert "exit=0" in log and "photos=failed" in log
+
+
+def test_photos_stay_off_until_configured(tmp_path):
+    archive = tmp_path / "recall/archive"
+    archive.mkdir(parents=True)
+    (archive / ".env").write_text("IMMICH_API_KEY=\n")
+    result, lines, log = _nightly(tmp_path, "2026-10-12")
+    assert result.returncode == 0, result.stderr
+    assert not any(word in line for line in lines for word in ("immich", "message-photo"))
+    assert not any("replays/photos" in line for line in lines)
+    assert "photos=off" in log
+
+
 def test_contacts_sync_runs_when_an_address_book_exists(tmp_path, monkeypatch):
     book = tmp_path / "contacts"
     book.mkdir()

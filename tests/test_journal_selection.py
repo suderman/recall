@@ -187,3 +187,60 @@ def test_credential_like_text_is_dropped_from_any_source(tmp_path):
 
     assert omitted == {rows[1]["event_id"]: "credential_like"}
     assert selected == [rows[0]["event_id"]]
+
+
+def _photo(number, *, source="immich", **fragment):
+    asset = f"00000000-0000-4000-8000-{number:012d}"
+    return {
+        "event_id": f"evt_{source.replace('-', '_')}_{number:03d}",
+        "date": DAY,
+        "source": source,
+        "kind": "photo",
+        "timestamp": f"2026-03-30T{8 + number // 60:02d}:{number % 60:02d}:00-06:00",
+        "text": "Photo taken in Calgary, Alberta, Canada. Shows: a frozen lake.",
+        "source_urls": [f"https://photos.example.test/photos/{asset}"],
+        "raw_ref": None,
+        "raw_fragment": fragment,
+        "tags": ["photo", source],
+    }
+
+
+def _photo_packet(tmp_path, photos):
+    paths = workspace(tmp_path / "inputs")
+    rows = read_jsonl(paths.normalized_event_path(DAY)) + photos
+    write_jsonl(paths.normalized_event_path(DAY), rows)
+    directory = journal.prepare_journal(paths, day=DAY, author="Example", timezone_name=TZ)
+    return paths, directory
+
+
+def test_a_busy_photo_day_is_sampled_and_keeps_favorites_and_messages(tmp_path):
+    photos = [_photo(n, **({"favorite": True} if n in (3, 4) else {})) for n in range(200)]
+    _, directory = _photo_packet(tmp_path, photos)
+    selected, omitted = default_selection(directory, max_bytes=1024 * 1024)
+    kept = [int(event[-3:]) for event in selected if event.startswith("evt_immich")]
+    assert len(kept) == 40 and {3, 4} <= set(kept)
+    # Spread over the day, not the first forty.
+    assert kept[-1] > 180 and max(b - a for a, b in zip(kept, kept[1:], strict=False)) < 12
+    assert set(omitted.values()) == {"photo_sample"}
+    assert {"evt_break", "evt_mail"} <= set(selected)
+
+
+def test_photos_make_room_before_messages_do(tmp_path):
+    # Larger than any photo, so size alone would drop it first.
+    chat = _photo(0, source="telegram") | {"event_id": "evt_chat", "kind": "message"}
+    chat["text"] = "A long message. " * 200
+    _, directory = _photo_packet(tmp_path, [chat, *(_photo(n) for n in range(1, 6))])
+    _, full = journal.model_input(directory, max_bytes=1024 * 1024)
+    selected, omitted = default_selection(directory, max_bytes=full["bytes"] - 900)
+    assert "evt_chat" in selected
+    assert any(event.startswith("evt_immich") for event in omitted)
+
+
+def test_an_entry_links_the_photo_itself_only_for_a_plain_library_page(tmp_path):
+    good, bad = _photo(1), _photo(2)
+    bad["source_urls"] = ["https://photos.example.test/photos/x][elisp:(error)"]
+    paths, directory = _photo_packet(tmp_path, [good, bad])
+    body = f"I walked by a lake.[fn:{good['event_id']}] Later too.[fn:{bad['event_id']}]"
+    entry = journal.save_journal(paths, packet_dir=directory, body=body, model="test").read_text()
+    assert f"[[{good['source_urls'][0]}][photo 08:01]]" in entry
+    assert "elisp" not in entry and "[photo 08:02]]" in entry

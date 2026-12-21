@@ -223,6 +223,44 @@ def test_fixture_sources_together(tmp_path):
             }
         ],
     )
+    write_jsonl(
+        inputs.raw_capture_dir("immich", "2026-03-31") / "assets.jsonl",
+        [
+            {
+                "account": "personal",
+                "received_at": "2026-03-31T12:00:00Z",
+                "server": {"url": "https://photos.example.test", "host": "photos.example.test"},
+                "asset": {
+                    "id": "a1",
+                    "ownerId": "u1",
+                    "type": "IMAGE",
+                    "fileCreatedAt": "2026-03-31T12:00:00Z",
+                    "localDateTime": "2026-03-31T06:00:00.000Z",
+                },
+                "exif": {},
+                "people": [],
+            }
+        ],
+    )
+    write_jsonl(
+        inputs.raw_capture_dir("message-photo", "2026-03-31") / "photos.jsonl",
+        [
+            {
+                "account": "personal",
+                "status": "ok",
+                "parent": {
+                    "event_id": "evt_parent",
+                    "artifact_id": "artifact_1",
+                    "timestamp": "2026-03-31T12:00:00Z",
+                    "conversation_id": "c1",
+                    "conversation_label": "Family",
+                    "sender_identity_id": None,
+                    "from_me": False,
+                },
+                "image": {},
+            }
+        ],
+    )
     jobs = _run(inputs, output, list(replay.RAW_SOURCES))
     assert not [job for job in jobs if job["status"] == "failed"]
     rows = read_jsonl(output.normalized_event_path("2026-03-31"))

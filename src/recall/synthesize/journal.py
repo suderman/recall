@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import Any
 from zoneinfo import ZoneInfo
 
-from recall.normalize.rebuild import SOURCES
+from recall.normalize.rebuild import JOURNAL_SOURCES, PHOTO_SOURCES
 from recall.normalize.time import day_bounds, event_date, event_datetime
 from recall.storage.jsonl import read_jsonl, write_text_atomic
 from recall.storage.locks import lock_nonblocking
@@ -55,6 +55,16 @@ Do not return a title, metadata, source blocks, links, or footnote definitions.
 - Otherwise use names as observed. Do not invent identity resolutions or
   relationships. Do not infer gender from a name or relationship label; use a
   supplied name instead of an unsupported pronoun.
+- Photo events come in two kinds. Source =immich= is the author's own library: a
+  photo with a camera, time and place is good evidence of where the author was and
+  what the author saw. Screenshots, saved pictures and photos without a camera do
+  not show where anyone was. Source =message-photo= was sent in a conversation: it
+  shows the sender's day, not the author's, unless it is tagged from_me. Attribute
+  it to the sender; it never places the author there.
+- A local model wrote each "Shows" description and it can be wrong, as can a
+  recognized name. Use it for scene and activity, prefer other evidence where they
+  disagree, and do not add details, names or relationships it does not give. A
+  photo time is local to where it was taken, which may differ from this timezone.
 - Do not invent emotions, motives, accomplishments, or explanations for gaps.
 - Classification tags are hints. A personal message may be tagged automated or
   non-conversational; read its content before deciding whether it matters.
@@ -63,6 +73,12 @@ Do not return a title, metadata, source blocks, links, or footnote definitions.
 Prioritize people, family and kids' obligations, project progress, milestones,
 and unresolved commitments. Include meaningful personal check-ins initiated by
 the author, even when an automated classification tag says otherwise.
+Use the author's own photos to say where the author went and what they saw, woven
+into the day in time order with the messages and plans they match. Describe a run
+of similar photos once. Photos that family or friends sent are news from them:
+say briefly what they shared and from where, as with any other personal message.
+Do not list photos one by one or mention memes, routine screenshots, receipts and
+documents.
 Exclude routine marketing, account alerts, password-reset notices, payment and
 transfer notices, receipts, delivery updates, signatures, and tracking URLs.
 A notification belongs only when it documents a meaningful milestone, such as
@@ -78,6 +94,7 @@ Coverage and citation details will be added separately after the body.
 ** Input
 """
 
+IMMICH_PAGE = r"https?://[A-Za-z0-9.:-]+/photos/[0-9a-f-]{36}"
 # About 100k tokens: a full day of chat plus mail, well inside the model's context.
 DEFAULT_MAX_INPUT_BYTES = 384 * 1024
 
@@ -228,7 +245,7 @@ def prepare_journal(
         for row in events:
             scope = (row["source"], row.get("account"))
             contributions[scope] = max(contributions.get(scope, -1), origin_order[row["event_id"]])
-        for name in sorted(set(SOURCES) | set(counts) | {job["source"] for job in jobs}):
+        for name in sorted(set(JOURNAL_SOURCES) | set(counts) | {job["source"] for job in jobs}):
             accounts = sorted(
                 {row.get("account") for row in events if row["source"] == name}, key=str
             )
@@ -713,7 +730,8 @@ def save_journal(
         for identity in group:
             number, row = indexed[identity]
             stamp = event_datetime(row["timestamp"]).astimezone(ZoneInfo(packet["timezone"]))
-            label = (row["source"] if row["source"] in SOURCES else "event") + " "
+            label = row["source"] if row["source"] in JOURNAL_SOURCES else "event"
+            label = ("photo" if row["source"] in PHOTO_SOURCES else label) + " "
             label += f"{stamp:%H:%M}" if stamp.date() == calendar_day else f"{stamp:%Y-%m-%d %H:%M}"
             target, target_line = packet_dir / "events.jsonl", number
             origin = packet.get("event_origins", {}).get(identity, {})
@@ -732,7 +750,12 @@ def save_journal(
                 elif original is not None:
                     line = reference["locator"].get("line")
                     target, target_line = original, line if type(line) is int and line > 0 else None
-            links.append(_file_link(_home_relative(target), label, target_line))
+            page = next(iter(row.get("source_urls") or []), "")
+            if row["source"] == "immich" and re.fullmatch(IMMICH_PAGE, page):
+                # The photo itself says more than its metadata line.
+                links.append(f"[[{page}][{label}]]")
+            else:
+                links.append(_file_link(_home_relative(target), label, target_line))
         lines.append(f"\n[fn:{footnote}] " + " ".join(links))
         lines.extend(_literal(problem).rstrip() for problem in problems)
     rendered = "\n".join(lines) + "\n"
