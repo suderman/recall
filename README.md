@@ -195,5 +195,5 @@ into the world-readable Nix store.
 
 Detailed commands and safety limits live in the [usage guide](docs/usage.md).
 Project contracts, working rules, TODOs and validation progress live outside
-this repository in `~/org/work/suderman/recall/recall.org` and its linked
+this repository in `~/org/projects/recall/recall.org` and its linked
 `contracts.org`.
