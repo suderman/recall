@@ -47,17 +47,22 @@
           dependencies = runtimeDeps;
           postFixup = ''
             wrapProgram "$out/bin/recall" \
+              --set-default PYTHONTZPATH "/etc/zoneinfo:${pkgs.tzdata}/share/zoneinfo" \
               --set-default TELEGRAM_TDLIB_LIBRARY_PATH "${pkgs.tdlib}/lib/libtdjson.so" \
               --prefix LD_LIBRARY_PATH : "${pkgs.lib.makeLibraryPath [ pkgs.tdlib ]}"
             # notmuch and khal come from the caller's PATH, matching the user's own config.
             install -Dm755 ${./examples/nightly.sh} "$out/bin/recall-nightly"
             # Nix coreutils needs TZDIR; without it TZ=America/Edmonton silently means UTC.
+            # The host's zone data comes first, here and in PYTHONTZPATH: this flake's copy
+            # goes stale, and in 2026 it missed Alberta's move to permanent UTC-6.
             wrapProgram "$out/bin/recall-nightly" \
               --prefix PATH : "$out/bin:${pkgs.lib.makeBinPath [ pkgs.coreutils pkgs.util-linux ]}" \
+              --run '[ -n "''${TZDIR-}" ] || [ ! -d /etc/zoneinfo ] || export TZDIR=/etc/zoneinfo' \
               --set-default TZDIR "${pkgs.tzdata}/share/zoneinfo"
             install -Dm755 ${./examples/refresh.sh} "$out/bin/recall-refresh"
             wrapProgram "$out/bin/recall-refresh" \
               --prefix PATH : "$out/bin:${pkgs.lib.makeBinPath [ pkgs.coreutils pkgs.util-linux ]}" \
+              --run '[ -n "''${TZDIR-}" ] || [ ! -d /etc/zoneinfo ] || export TZDIR=/etc/zoneinfo' \
               --set-default TZDIR "${pkgs.tzdata}/share/zoneinfo"
           '';
           meta = {
