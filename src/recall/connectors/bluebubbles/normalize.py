@@ -16,6 +16,15 @@ from recall.normalize.reply_tags import automated_number, reply_tags
 from recall.storage.jsonl import write_artifact_metadata, write_normalized_events
 from recall.storage.paths import RecallPaths
 
+# Webhooks that never bring a new message. A type missing here counts as unread, not quiet.
+STATUS_EVENT_TYPES = {
+    "chat-read-status-changed",
+    "participant-added",
+    "participant-removed",
+    "server-update",
+    "typing-indicator",
+    "updated-message",
+}
 URL_PATTERN = re.compile(r'https?://[^\s)>"]+')
 
 
@@ -173,6 +182,12 @@ def _attachment_artifacts(
             )
         )
     return artifacts
+
+
+def only_status_events(paths: RecallPaths, *, date: str) -> bool:
+    """Whether DATE's capture holds no new message, only status webhooks."""
+    _, events_path = raw_capture_paths(paths, date)
+    return all(row.get("event_type") in STATUS_EVENT_TYPES for row in _load_raw_events(events_path))
 
 
 def normalize_bluebubbles_day(paths: RecallPaths, *, date: str) -> tuple[Path, Path]:

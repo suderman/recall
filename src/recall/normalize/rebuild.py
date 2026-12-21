@@ -14,7 +14,7 @@ from tempfile import TemporaryDirectory
 from typing import Any
 
 from recall.connectors.bluebubbles.entities import sync_bluebubbles_entities
-from recall.connectors.bluebubbles.normalize import normalize_bluebubbles_day
+from recall.connectors.bluebubbles.normalize import normalize_bluebubbles_day, only_status_events
 from recall.connectors.calendar.normalize import normalize_calendar_day
 from recall.connectors.email.entities import sync_email_entities
 from recall.connectors.email.normalize import normalize_email_day
@@ -43,6 +43,8 @@ RAW_SOURCES = {
     "telegram": (normalize_telegram_day, sync_telegram_entities, "updates.jsonl"),
     "gmessages": (normalize_gmessages_day, sync_gmessages_entities, "messages.jsonl"),
 }
+# Checks that a capture day with rows but no events holds nothing Recall would keep.
+QUIET_DAYS = {"bluebubbles": only_status_events, "telegram": only_skipped_updates}
 SOURCES = (*RAW_SOURCES, "email", "calendar")
 
 
@@ -301,8 +303,8 @@ def _rebuild(
                                 read_jsonl(directory / filename)
                                 and not any(row["source"] == source for row in normalized)
                                 and not (
-                                    source == "telegram"
-                                    and only_skipped_updates(staging, date=directory.name)
+                                    source in QUIET_DAYS
+                                    and QUIET_DAYS[source](staging, date=directory.name)
                                 )
                             ):
                                 unsupported_days.add(directory.name)

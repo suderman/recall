@@ -141,6 +141,20 @@ def test_quiet_night_is_captured_empty_until_something_unreadable(tmp_path):
         assert _run(inputs, output)[0]["status"] == "unsupported"
 
 
+def test_bluebubbles_status_events_are_captured_empty_until_something_unknown(tmp_path):
+    inputs, output = _workspaces(tmp_path)
+    path = inputs.raw_capture_dir("bluebubbles", "2026-03-31") / "events.jsonl"
+    quiet = [
+        {"event_type": "server-update", "payload": {"type": "server-update", "data": "1.9.9"}},
+        {"event_type": "updated-message", "payload": {"data": {"guid": "earlier"}}},
+    ]
+    write_jsonl(path, quiet)
+    assert _run(inputs, output, ["bluebubbles"])[0]["status"] == "captured-empty"
+    for unreadable in ({"event_type": "unknown", "payload": {}}, {"payload": {}}):
+        write_jsonl(path, [*quiet, unreadable])
+        assert _run(inputs, output, ["bluebubbles"])[0]["status"] == "unsupported"
+
+
 def test_empty_database_file_in_a_replay_is_ignored(tmp_path):
     inputs, output = _workspaces(tmp_path)
     path = _telegram(inputs, capture_day="2026-03-31")
