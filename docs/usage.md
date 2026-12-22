@@ -218,9 +218,9 @@ recall capture gmessages --store ~/.local/share/recall/gmessages
 Recall reads your own photos from Immich and the photos in BlueBubbles messages.
 It never saves an image. Set these in the root's `.env`:
 
-- `IMMICH_URL` and `IMMICH_API_KEY`, for a key made in Immich with only
-  `asset.read`, `asset.view` and `user.read` (`person.read` and `server.about` are
-  allowed too). Recall refuses a key that can do anything else.
+- `IMMICH_URL` and `IMMICH_API_KEY`, for a key with `asset.read`, `asset.view` and
+  `user.read`. Give it nothing more unless another app shares it: Recall only ever
+  sends read requests, but a leaked key can do whatever it allows.
 - `RECALL_VISION_URL`, an Ollama server that describes photos, such as
   `http://desktop:11434`. `RECALL_VISION_MODEL` defaults to
   `mistral-small3.2:24b`. Without it, library photos keep only time, place, camera,

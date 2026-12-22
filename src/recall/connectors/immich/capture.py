@@ -244,7 +244,7 @@ def capture_immich(
 
     version = client.version()
     paging = version.paging
-    client.check_read_only()
+    client.check_permissions()
     owner_id = client.owner_id()
     result = ImmichCaptureResult(version=str(version), paging=paging, owner_id=owner_id)
     received_at = _utc(now())

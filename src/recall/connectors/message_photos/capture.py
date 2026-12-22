@@ -129,7 +129,7 @@ def capture_message_photos(
     if immich is not None:
         try:
             version = immich.version()
-            immich.check_read_only()
+            immich.check_permissions()
             owner = immich.owner_id()
         except ImmichError as exc:
             result.library_error = str(exc)

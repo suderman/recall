@@ -318,18 +318,27 @@ def test_capture_pages_each_version_and_keeps_only_allowlisted_fields(
     assert video["asset"]["duration"] == 83_000
 
 
-@pytest.mark.parametrize(
-    "permissions",
-    [["all"], [*READ_ONLY, "asset.upload"], [*READ_ONLY, "asset.download"], ["asset.read"]],
-)
-def test_refuses_keys_that_are_not_read_only_before_searching(
-    tmp_path: Path, permissions: list[str]
-) -> None:
-    fake = FakeImmich("3.4.2", permissions=permissions)
-    with pytest.raises(ImmichError):
+def test_a_key_missing_a_permission_is_refused_before_searching(tmp_path: Path) -> None:
+    fake = FakeImmich("4.0.0", permissions=["asset.read", "asset.view", "asset.delete"])
+    with pytest.raises(ImmichError, match="lacks: user.read"):
         _capture(tmp_path, fake)
     assert not any(r.url.path.endswith("/metadata") for r in fake.requests)
     assert not (tmp_path / "data/raw/immich").exists()
+
+
+@pytest.mark.parametrize("extra", [["all"], [*READ_ONLY, "asset.upload", "asset.delete"]])
+def test_a_shared_key_that_can_write_is_only_ever_used_to_read(
+    tmp_path: Path, extra: list[str]
+) -> None:
+    fake = FakeImmich("4.0.0", permissions=extra)
+    _, result = _capture(tmp_path, fake, captioner=ollama(["A beach."], []))
+    assert result.captured == 2
+    assert {(r.method, r.url.path.rsplit("/", 1)[-1]) for r in fake.requests} == {
+        ("GET", "version"),
+        ("GET", "me"),
+        ("POST", "metadata"),
+        ("GET", "thumbnail"),
+    }
 
 
 @pytest.mark.parametrize("version", ["2.9.0", "5.0.0"])

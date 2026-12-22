@@ -23,12 +23,11 @@ def capture_immich_command(
     max_seconds: float = typer.Option(600.0, "--max-seconds", help="Stop after this long."),
     root: Path | None = typer.Option(None, "--root", help="Workspace root to use."),
 ) -> None:
-    """Read your Immich photos and videos with a read-only key, and describe the photos.
+    """Read your Immich photos and videos, and describe the photos. Never writes to Immich.
 
     Reads IMMICH_URL and IMMICH_API_KEY from the environment or the root's .env, and
-    refuses a key with any permission beyond asset.read, asset.view, user.read,
-    person.read and server.about. With RECALL_VISION_URL set, an Ollama server there
-    describes each photo; no image is saved.
+    needs a key with asset.read, asset.view and user.read. With RECALL_VISION_URL set,
+    an Ollama server there describes each photo; no image is saved.
     """
     paths = RecallPaths.from_root(resolve_root(root))
     load_dotenv(paths.root / ".env")

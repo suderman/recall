@@ -24,9 +24,7 @@ ROUTES = (
     ("POST", re.compile(r"/search/metadata")),
     ("GET", re.compile(r"/assets/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}/thumbnail")),
 )
-# A key with any other permission, "all" included, is refused before capture.
 REQUIRED_PERMISSIONS = frozenset({"asset.read", "asset.view", "user.read"})
-ALLOWED_PERMISSIONS = REQUIRED_PERMISSIONS | {"person.read", "server.about"}
 PAGE_SIZE = 250
 MAX_PREVIEW_BYTES = 25 * 1024 * 1024
 
@@ -143,18 +141,19 @@ class ImmichClient:
         except (KeyError, TypeError, ValueError):
             raise ImmichError("Immich /server/version: unexpected response") from None
 
-    def check_read_only(self) -> list[str]:
-        """The key's permissions, or ImmichError when it can do more than read."""
+    def check_permissions(self) -> list[str]:
+        """The key's permissions, or ImmichError when one is missing.
+
+        A key shared with another app may allow more. ``ROUTES`` is what keeps this
+        client read-only, whatever the key can do.
+        """
         data = self._call("GET", "/api-keys/me")
         permissions = data.get("permissions") if isinstance(data, dict) else None
         if not isinstance(permissions, list):
             raise ImmichError("Immich /api-keys/me: unexpected response")
         granted = {str(value) for value in permissions}
-        extra = sorted(granted - ALLOWED_PERMISSIONS)
         missing = sorted(REQUIRED_PERMISSIONS - granted)
-        if extra:
-            raise ImmichError(f"Immich key is not read-only; remove: {', '.join(extra)}")
-        if missing:
+        if missing and "all" not in granted:
             raise ImmichError(f"Immich key lacks: {', '.join(missing)}")
         return sorted(granted)
 
