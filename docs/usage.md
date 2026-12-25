@@ -4,7 +4,7 @@ The [README](../README.md) covers the short path. This guide covers what runs on
 its own, the commands worth knowing, and how each source is set up. Substitute
 your own roots, dates and timezone.
 
-Every command takes `--root`; without it, `RECALL_ROOT`, then the current
+Commands that take `--root` default to `RECALL_ROOT`, then the current
 directory. Source settings live in `ROOT/config/sources/`, and credentials in
 exported variables or the root's owner-only `.env`. Keep both private.
 
@@ -14,7 +14,7 @@ Everything lives under `RECALL_HOME`, default `~/.local/share/recall`:
 
 | Path | Holds |
 | --- | --- |
-| `archive/` | The main root: raw Slack, Telegram and Google Messages captures, identities, search index |
+| `archive/` | Raw Slack, Telegram and Google Messages captures, photo metadata, identities and search index |
 | `bluebubbles/` | The iMessage receiver's own root |
 | `replays/*` | Normalized days rebuilt from saved evidence, one root per source group |
 | `nightly.log` | One line per nightly run: time, exit code, days journaled |
@@ -40,13 +40,14 @@ The nightly:
 3. Replays email, calendar and Slack into `replays/local`, and iMessage, Telegram
    and Google Messages into their own replays, from the oldest day it will journal
    through today.
-4. Rebuilds search over the archive and every replay.
-5. Writes a journal entry for each of the last seven days (`RECALL_CATCHUP_DAYS`)
-   that has none, one model request per day, to `~/org/journal`
-   (`RECALL_JOURNAL_OUTPUT`). `recall-nightly DAY...` journals exactly those days.
+4. Captures configured [photos](#photos) and rebuilds `replays/photos`.
+5. Rebuilds search over the archive and every replay.
+6. Writes missing entries for the previous seven days (`RECALL_CATCHUP_DAYS`)
+   to `~/org/journal` (`RECALL_JOURNAL_OUTPUT`). `recall-nightly DAY...` journals
+   only the listed days. Replay starts on the earliest of those dates.
 
-A failed source, index or journal day warns and the rest still runs; the run then
-exits 1 so the alert fires. Only a failed `replays/local` stops it early, because
+A photo failure logs a warning. Other source, index or journal failures set the
+exit status to 1 so the alert fires. Only a failed `replays/local` stops it early, because
 journals need it. When `PI_CODING_AGENT_DIR` is unset and June is installed, each
 day uses the Pi login `june accounts pick pi` chooses and retries once on another.
 
@@ -172,10 +173,14 @@ recall state show telegram
 ```
 
 Run one daemon per TDLib account. Updates go to a durable `pending.sqlite3` first
-and are acknowledged only after the raw record and cursor are saved, so a crash
-loses nothing. If TDLib cannot log in, `recall capture telegram drain --root COPY
+and are acknowledged only after the raw record and cursor are saved. If TDLib
+cannot log in, `recall capture telegram drain --root COPY
 --max-updates 1000` empties a copied queue into raw storage without network
 access. Replay places late arrivals on their message day.
+
+For older cloud chats, `recall capture telegram history --list-chats` lists
+the chat IDs. Use `--chat-id` and `--before YYYY-MM-DD` to narrow the capture.
+Set `--timezone` for the cutoff and `--output-root` for a separate history archive.
 
 ### iMessage (BlueBubbles)
 
@@ -213,10 +218,15 @@ Recall copies the rows that changed, with no network access of its own:
 recall capture gmessages --store ~/.local/share/recall/gmessages
 ```
 
+Each run reads up to 50,000 messages. If it prints `has_more=yes`, run it
+again to resume after the last message. Once caught up, Recall rereads the last
+millisecond on the next run to catch late writes.
+
 ### Photos
 
 Recall reads your own photos from Immich and the photos in BlueBubbles messages.
-It never saves an image. Set these in the root's `.env`:
+The photo capture commands save metadata and descriptions only. Set these in
+the root's `.env`:
 
 - `IMMICH_URL` and `IMMICH_API_KEY`, for a key with `asset.read`, `asset.view` and
   `user.read`. Give it nothing more unless another app shares it: Recall only ever
@@ -244,8 +254,8 @@ Coordinates name the city from an offline GeoNames list (`RECALL_PLACES_DIR`, se
 the Nix package) and are never saved. Immich people become identities of their own,
 never linked to Recall people unless you link them in `manual.toml`.
 
-The nightly captures both for the last seven days when they are configured, and
-adds them to search and the journal. The journal model gets the times, cities,
+The nightly captures both from `RECALL_CATCHUP_DAYS` days ago through today
+when configured in `archive/.env`. The journal model gets the times, cities,
 names and descriptions, never a photo. A photo failure never fails the nightly;
 `nightly.log` records `photos=ok`, `failed` or `off`.
 
@@ -309,14 +319,13 @@ each footnote points at real evidence, not that the prose is right.
 
 `--select default` applies the `default-v4` rule to each day:
 
-1. Drop text that looks like a credential (passwords, API keys, tokens, private
-   keys).
-2. Keep every other non-email event.
-3. Drop email tagged `bulk`, `marketing`, `automated`, `transactional` or
+1. Omit an entire event if its text, subject or other metadata sent to the
+   model contains a likely password, API key, token or private key.
+2. Drop email tagged `bulk`, `marketing`, `automated`, `transactional` or
    `empty_body`.
-4. Keep at most 40 photos from your library and 40 from messages: described,
+3. Keep at most 40 photos from your library and 40 from messages, with described,
    favorite and named ones first, then an even spread over the day.
-5. While the request is over budget, drop the largest remaining email, then
+4. While the request is over budget, drop the largest remaining email, then
    photos, then the largest remaining other events.
 
 Text is never truncated. The rule and each omission are saved with the revision,

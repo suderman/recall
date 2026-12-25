@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from typing import Any
 from urllib.parse import urlsplit
@@ -53,7 +54,7 @@ class ServerVersion:
 
 def origin(url: str) -> str:
     parts = urlsplit(url.strip())
-    if parts.scheme not in {"http", "https"} or not parts.hostname:
+    if parts.scheme not in {"http", "https"} or not parts.hostname or parts.username is not None:
         raise ImmichError("IMMICH_URL must be an http(s) origin such as https://photos.example")
     return f"{parts.scheme}://{parts.netloc}"
 
@@ -101,10 +102,13 @@ class ImmichClient:
         params: dict[str, str] | None = None,
     ) -> Any:
         try:
-            return self._send(method, path, body=body, params=params).json()
+            with self._send(method, path, body=body, params=params) as response:
+                response.read()
+                return response.json()
         except ValueError:
             raise ImmichError(f"Immich {method} {path}: response is not JSON") from None
 
+    @contextmanager
     def _send(
         self,
         method: str,
@@ -113,26 +117,27 @@ class ImmichClient:
         body: dict[str, Any] | None = None,
         params: dict[str, str] | None = None,
         accept: str = "application/json",
-    ) -> httpx.Response:
+    ) -> Iterator[httpx.Response]:
         if not any(method == allowed and pattern.fullmatch(path) for allowed, pattern in ROUTES):
             raise ImmichError(f"Refusing Immich route {method} {path}")
         try:
-            response = self._client.request(
+            with self._client.stream(
                 method,
                 f"{self.origin}/api{path}",
                 params=params,
                 json=body,
+                follow_redirects=False,
                 headers={
                     "x-api-key": self._key,
                     "accept": accept,
                     "content-type": "application/json",
                 },
-            )
+            ) as response:
+                if response.status_code != 200:
+                    raise ImmichError(f"Immich {method} {path}: HTTP {response.status_code}")
+                yield response
         except httpx.HTTPError as exc:
             raise ImmichError(f"Immich {method} {path}: {type(exc).__name__}") from None
-        if response.status_code != 200:
-            raise ImmichError(f"Immich {method} {path}: HTTP {response.status_code}")
-        return response
 
     def version(self) -> ServerVersion:
         data = self._call("GET", "/server/version")
@@ -167,10 +172,13 @@ class ImmichClient:
     def preview(self, asset_id: str) -> bytes:
         """The resized preview Immich already made for its own web page."""
         path = f"/assets/{asset_id}/thumbnail"
-        data = self._send("GET", path, params={"size": "preview"}, accept="image/*").content
-        if len(data) > MAX_PREVIEW_BYTES:
-            raise ImmichError("Immich preview is too large")
-        return data
+        data = bytearray()
+        with self._send("GET", path, params={"size": "preview"}, accept="image/*") as response:
+            for chunk in response.iter_bytes():
+                if len(data) + len(chunk) > MAX_PREVIEW_BYTES:
+                    raise ImmichError("Immich preview is too large")
+                data.extend(chunk)
+        return bytes(data)
 
     def find_original(
         self, version: ServerVersion, checksum: str, owner_id: str
@@ -211,8 +219,8 @@ class ImmichClient:
         taken_from: str,
         taken_before: str,
         page_size: int = PAGE_SIZE,
-    ) -> Iterator[list[dict[str, Any]]]:
-        """Pages of timeline assets taken in [taken_from, taken_before), with EXIF and people."""
+    ) -> Iterator[tuple[list[dict[str, Any]], bool]]:
+        """Yield each page and whether another page is available, without fetching it."""
         mode = version.paging
         common: dict[str, Any] = {"size": page_size, "withExif": True, "withPeople": True}
         if mode == "cursor":
@@ -237,8 +245,8 @@ class ImmichClient:
             items = assets.get("items") if isinstance(assets, dict) else None
             if not isinstance(items, list):
                 raise ImmichError("Immich /search/metadata: no assets.items")
-            yield items
             token = blank(assets.get("nextCursor" if mode == "cursor" else "nextPage"))
+            yield items, token is not None
             if token is None:
                 return
             if token in seen:

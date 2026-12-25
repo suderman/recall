@@ -10,7 +10,7 @@ from typing import Any
 from recall.connectors.message_photos.capture import FILENAME, SOURCE
 from recall.entities.enrich import enrich_events_with_people
 from recall.normalize.events import NormalizedEvent, RawReference
-from recall.storage.jsonl import read_jsonl, write_artifact_metadata, write_normalized_events
+from recall.storage.jsonl import iter_jsonl, write_artifact_metadata, write_normalized_events
 from recall.storage.paths import RecallPaths
 
 
@@ -19,7 +19,7 @@ def _latest(signature: tuple[tuple[str, int, int], ...]) -> dict[str, tuple[str,
     latest = {}
     for name, _, _ in signature:
         path = Path(name)
-        for number, row in enumerate(read_jsonl(path), start=1):
+        for number, row in iter_jsonl(path):
             latest[row["parent"]["artifact_id"]] = (path.parent.name, number)
     return latest
 
@@ -43,10 +43,9 @@ def normalize_message_photos_day(paths: RecallPaths, *, date: str) -> tuple[Path
     path = paths.raw_capture_dir(SOURCE, date) / FILENAME
     if not path.exists():
         raise FileNotFoundError(f"Missing message photo capture for {date}")
-    files = sorted((paths.raw / SOURCE).glob(f"*/{FILENAME}"))
-    latest = _latest(tuple((str(f), f.stat().st_size, f.stat().st_mtime_ns) for f in files))
+    latest = _latest(paths.raw_capture_signature(SOURCE, FILENAME))
     events = []
-    for number, row in enumerate(read_jsonl(path), start=1):
+    for number, row in iter_jsonl(path):
         parent = row["parent"]
         if row["status"] != "ok" or latest[parent["artifact_id"]] != (date, number):
             continue

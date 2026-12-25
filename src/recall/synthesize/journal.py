@@ -377,6 +377,14 @@ def _load_packet(directory: Path) -> tuple[dict[str, Any], list[dict[str, Any]]]
     return packet, read_jsonl(directory / "events.jsonl")
 
 
+OMITTED_EVENT_FIELDS = ("raw_ref", "source_urls")
+
+
+def model_event(row: dict[str, Any]) -> dict[str, Any]:
+    """The event fields that selection screens and the model receives."""
+    return {key: value for key, value in row.items() if key not in OMITTED_EVENT_FIELDS}
+
+
 def model_input(
     directory: Path,
     *,
@@ -399,12 +407,15 @@ def model_input(
     if any(
         not isinstance(identity, str) or not re.fullmatch(r"[A-Za-z0-9_-]+", identity)
         for identity in ids
-    ) or len(set(ids)) != len(ids):
+    ):
         raise ValueError("Invalid or duplicate model input event IDs")
-    selected_ids = event_ids if event_ids is not None else ids
-    if not selected_ids or len(set(selected_ids)) != len(selected_ids):
+    all_ids = set(ids)
+    if len(all_ids) != len(ids):
+        raise ValueError("Invalid or duplicate model input event IDs")
+    selected_ids = set(event_ids) if event_ids is not None else all_ids
+    if not selected_ids or (event_ids is not None and len(selected_ids) != len(event_ids)):
         raise ValueError("Choose nonempty, distinct event IDs")
-    if set(selected_ids) - set(ids):
+    if selected_ids - all_ids:
         raise ValueError("Selected event is not in the frozen packet")
     selected = [row for row in events if row["event_id"] in selected_ids]
     omitted = [identity for identity in ids if identity not in selected_ids]
@@ -427,11 +438,8 @@ def model_input(
         "coverage": packet["coverage"],
         "allowed_citation_markers": [f"[fn:{row['event_id']}]" for row in selected],
         "omitted_event_ids": omitted,
-        "omitted_event_fields": ["raw_ref", "source_urls"],
-        "events": [
-            {key: value for key, value in row.items() if key not in {"raw_ref", "source_urls"}}
-            for row in selected
-        ],
+        "omitted_event_fields": list(OMITTED_EVENT_FIELDS),
+        "events": [model_event(row) for row in selected],
     }
     if "people_sha256" in packet:
         try:

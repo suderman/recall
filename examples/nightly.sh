@@ -48,7 +48,12 @@ mkdir -p "$home"
 # recall-refresh shares this lock; wait for a running refresh rather than overlap it.
 exec 9>"$home/update.lock"
 flock 9
-trap 'rc=$?; printf "%s exit=%s days=%s photos=%s\n" "$(date -Is)" "$rc" "${days[*]:--}" "$photos" >>"$home/nightly.log"' EXIT
+# shellcheck disable=SC2329  # Invoked by the EXIT trap, including on early failure.
+log_run() {
+  local rc=$?
+  printf "%s exit=%s days=%s photos=%s\n" "$(date -Is)" "$rc" "${days[*]:--}" "$photos" >>"$home/nightly.log"
+}
+trap log_run EXIT
 
 june_pick=0
 [[ -z ${PI_CODING_AGENT_DIR-} ]] && command -v june >/dev/null && june_pick=1
@@ -91,6 +96,9 @@ fi
 # Replay from the oldest journal day through today so late arrivals are included.
 # Journals need the local replay; the other steps only warn and fail the run at the end.
 first=${days[0]:-$today}
+for day in "${days[@]}"; do
+  if [[ $day < $first ]]; then first=$day; fi
+done
 recall rebuild --root "$archive" --output-root "$home/replays/local" \
   --from "$first" --to "$today" --timezone "$tz" \
   --source email --source calendar --source slack

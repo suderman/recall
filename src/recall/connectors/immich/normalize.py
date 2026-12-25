@@ -16,7 +16,13 @@ from typing import Any
 from recall.entities.enrich import enrich_events_with_people
 from recall.entities.storage import upsert_identities, upsert_identity_aliases
 from recall.normalize.events import NormalizedEvent, RawReference
-from recall.storage.jsonl import write_artifact_metadata, write_normalized_events
+from recall.normalize.time import event_date
+from recall.storage.jsonl import (
+    iter_jsonl,
+    read_jsonl,
+    write_artifact_metadata,
+    write_normalized_events,
+)
 from recall.storage.paths import RecallPaths
 
 SOURCE = "immich"
@@ -26,19 +32,6 @@ FILENAME = "assets.jsonl"
 def _digest(parts: list[str], size: int) -> str:
     text = json.dumps(parts, separators=(",", ":"), ensure_ascii=True)
     return hashlib.sha256(text.encode("utf-8")).hexdigest()[:size]
-
-
-def _rows(path: Path) -> list[dict[str, Any]]:
-    rows = []
-    for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), start=1):
-        if line.strip():
-            try:
-                row = json.loads(line)
-            except json.JSONDecodeError as exc:
-                raise ValueError(f"Invalid Immich raw JSON at {path}:{number}") from exc
-            row["_line"] = number
-            rows.append(row)
-    return rows
 
 
 def _key(row: dict[str, Any]) -> tuple[str, str, str]:
@@ -60,20 +53,30 @@ def owner_identity(row: dict[str, Any]) -> str:
     return f"ident_immich_user_{_digest([host, owner], 16)}"
 
 
-def _signature(directory: Path) -> tuple[tuple[str, int, int], ...]:
-    files = sorted(directory.glob(f"*/{FILENAME}")) if directory.exists() else []
-    return tuple((str(path), path.stat().st_size, path.stat().st_mtime_ns) for path in files)
-
-
-@lru_cache(maxsize=8)
-def _latest(signature: tuple[tuple[str, int, int], ...]) -> dict[tuple[str, str, str], tuple]:
-    """Each asset's latest observation as (capture day, line), in capture-day order."""
-    latest: dict[tuple[str, str, str], tuple] = {}
+@lru_cache(maxsize=1)
+def _observations(
+    signature: tuple[tuple[str, int, int], ...],
+) -> tuple[dict[tuple[str, str, str], tuple[str, int]], set[tuple[str, str]]]:
+    """Latest raw locations and all observed taken times, including superseded dates."""
+    latest = {}
+    taken = set()
     for name, _, _ in signature:
         path = Path(name)
-        for row in _rows(path):
-            latest[_key(row)] = (path.parent.name, row["_line"])
-    return latest
+        for number, row in iter_jsonl(path):
+            latest[_key(row)] = (path.parent.name, number)
+            if timestamp := row["asset"].get("fileCreatedAt"):
+                taken.add((row.get("account") or "personal", timestamp))
+    return latest, taken
+
+
+def observed_immich_days(paths: RecallPaths, timezone_name: str, account: str | None) -> set[str]:
+    """A later edit can empty a day even if every photo was uploaded days later."""
+    _, taken = _observations(paths.raw_capture_signature(SOURCE, FILENAME))
+    return {
+        event_date(timestamp, timezone_name)
+        for owner, timestamp in taken
+        if account is None or owner == account
+    }
 
 
 def _named(row: dict[str, Any]) -> list[dict[str, Any]]:
@@ -101,8 +104,7 @@ def _duration(milliseconds: int | None) -> str | None:
 
 def _text(row: dict[str, Any], place: str | None, camera: str | None) -> str:
     asset, exif = row["asset"], row.get("exif") or {}
-    # Screenshots and saved pictures carry no camera.
-    photo = "Photo" if camera else "Image without camera details, perhaps a screenshot or saved,"
+    photo = "Photo" if camera else "Image"
     kind = "Video" if asset.get("type") == "VIDEO" else photo
     head = kind
     if kind == "Video" and (length := _duration(asset.get("duration"))):
@@ -133,7 +135,7 @@ def _text(row: dict[str, Any], place: str | None, camera: str | None) -> str:
     return " ".join(parts)
 
 
-def _event(row: dict[str, Any], raw_path: str, date: str) -> NormalizedEvent:
+def _event(row: dict[str, Any], raw_path: str, date: str, line: int) -> NormalizedEvent:
     asset, exif, server = row["asset"], row.get("exif") or {}, row["server"]
     place = row.get("place")
     camera = _camera(exif)
@@ -166,7 +168,7 @@ def _event(row: dict[str, Any], raw_path: str, date: str) -> NormalizedEvent:
         text=_text(row, place, camera),
         source_urls=[f"{server['url']}/photos/{asset['id']}"],
         raw_ref=RawReference(
-            source=SOURCE, path=raw_path, locator={"line": row["_line"], "asset_id": asset["id"]}
+            source=SOURCE, path=raw_path, locator={"line": line, "asset_id": asset["id"]}
         ),
         raw_fragment={key: value for key, value in fragment.items() if value not in (None, [])},
         tags=["video" if asset.get("type") == "VIDEO" else "photo", SOURCE],
@@ -179,11 +181,11 @@ def normalize_immich_day(paths: RecallPaths, *, date: str) -> tuple[Path, Path]:
     if not path.exists():
         raise FileNotFoundError(f"Missing Immich raw capture for {date}")
     raw_path = paths.relative_to_root(path)
-    latest = _latest(_signature(paths.raw / SOURCE))
+    latest, _ = _observations(paths.raw_capture_signature(SOURCE, FILENAME))
     events = [
-        _event(row, raw_path, date)
-        for row in _rows(path)
-        if latest.get(_key(row)) == (date, row["_line"])
+        _event(row, raw_path, date, number)
+        for number, row in iter_jsonl(path)
+        if latest.get(_key(row)) == (date, number)
         and not row["asset"].get("isTrashed")
         and row["asset"].get("fileCreatedAt")
     ]
@@ -195,7 +197,7 @@ def normalize_immich_day(paths: RecallPaths, *, date: str) -> tuple[Path, Path]:
 def sync_immich_entities(paths: RecallPaths, *, date: str) -> tuple[int, int]:
     paths.ensure_directories()
     path = paths.raw_capture_dir(SOURCE, date) / FILENAME
-    rows = _rows(path)
+    rows = read_jsonl(path)
     created_at = next((str(row["received_at"]) for row in rows if row.get("received_at")), "")
     created_at = created_at or f"{date}T00:00:00Z"
     identities: dict[str, dict[str, Any]] = {}

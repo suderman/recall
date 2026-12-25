@@ -5,8 +5,10 @@ from __future__ import annotations
 import io
 import json
 import sqlite3
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
+from zoneinfo import ZoneInfo
 
 import httpx
 import pytest
@@ -60,7 +62,7 @@ def _asset(asset_id: str, *, empty: Any, **overrides: Any) -> dict[str, Any]:
         "originalPath": "/usr/src/app/upload/library/IMG_0042.HEIC",
         "checksum": "c2FtcGxlLXNoYTEtbm90LXJlYWw=",
         "thumbhash": "thumbhashvalue",
-        # 2026-12-11 14:02 in Edmonton; 11:02 wall time in Hawaii.
+        # 11:02 wall time in Hawaii.
         "fileCreatedAt": "2026-12-11T21:02:11.000Z",
         "localDateTime": "2026-12-11T11:02:11.000Z",
         "createdAt": "2026-12-11T21:40:03.000Z",
@@ -243,7 +245,13 @@ def _capture(root: Path, fake: FakeImmich, **options: Any):
     paths.ensure_directories()
     with fake.client() as client:
         result = capture_immich(
-            paths, client, first="2026-12-11", last="2026-12-11", timezone_name=TZ, **options
+            paths,
+            client,
+            first="2026-12-11",
+            last="2026-12-11",
+            timezone_name=TZ,
+            now=lambda: datetime(2026, 12, 13, 12, tzinfo=UTC),
+            **options,
         )
     return paths, result
 
@@ -272,10 +280,10 @@ def test_capture_pages_each_version_and_keeps_only_allowlisted_fields(
         assert "page" not in searches[0] and searches[1]["page"] == 2
     else:
         assert searches[0]["filter"]["visibility"] == {"eq": "timeline"}
-        assert searches[0]["filter"]["takenAt"] == {
-            "gte": "2026-12-11T07:00:00Z",
-            "lt": "2026-12-12T07:00:00Z",
-        }
+        # Older zone databases disagree about Edmonton's winter offset.
+        bounds = searches[0]["filter"]["takenAt"]
+        assert datetime.fromisoformat(bounds["gte"]) == datetime(2026, 12, 11, tzinfo=ZoneInfo(TZ))
+        assert datetime.fromisoformat(bounds["lt"]) == datetime(2026, 12, 12, tzinfo=ZoneInfo(TZ))
         assert "cursor" not in searches[0] and searches[1]["cursor"] == "c2"
         assert all("page" not in body for body in searches)
     for request in fake.requests:
@@ -349,6 +357,12 @@ def test_refuses_unknown_major_versions(tmp_path: Path, version: str) -> None:
     assert [r.url.path for r in fake.requests] == ["/api/server/version"]
 
 
+def test_origin_cannot_put_login_details_in_saved_photo_links() -> None:
+    with pytest.raises(ImmichError, match="IMMICH_URL") as error:
+        ImmichClient("https://user:private@photos.example.test", "key")
+    assert "private" not in str(error.value)
+
+
 def test_client_refuses_media_and_write_routes_without_sending() -> None:
     sent: list[httpx.Request] = []
     client = ImmichClient(
@@ -375,6 +389,20 @@ def test_client_refuses_media_and_write_routes_without_sending() -> None:
     assert {method for method, _ in ROUTES} == {"GET", "POST"}
 
 
+def test_oversized_preview_stops_reading_at_the_limit(monkeypatch) -> None:
+    monkeypatch.setattr("recall.connectors.immich.client.MAX_PREVIEW_BYTES", 4)
+
+    def chunks():
+        yield b"1234"
+        yield b"5"
+        pytest.fail("Read beyond the size limit")
+
+    transport = httpx.MockTransport(lambda _: httpx.Response(200, content=chunks()))
+    with httpx.Client(transport=transport) as http:
+        with pytest.raises(ImmichError, match="too large"):
+            ImmichClient(ORIGIN, "key", client=http).preview(AVERY)
+
+
 def test_failed_page_writes_nothing(tmp_path: Path) -> None:
     fake = FakeImmich("4.0.0", fail_page=1)
     with pytest.raises(ImmichError, match="HTTP 500"):
@@ -386,6 +414,11 @@ def test_limits_stop_capture_and_say_so(tmp_path: Path) -> None:
     _, result = _capture(tmp_path / "a", FakeImmich("4.0.0"), max_assets=1)
     assert (result.truncated, result.fetched, result.captured) == ("max_assets", 1, 1)
 
+    # A page beyond the configured limit must not be requested, even at an exact boundary.
+    fake = FakeImmich("4.0.0", fail_page=1)
+    _, result = _capture(tmp_path / "boundary", fake, max_assets=len(fake.pages[0]))
+    assert result.truncated == "max_assets" and result.pages == 1
+
     ticks = iter([0.0] + [100.0] * 50)
     _, result = _capture(
         tmp_path / "b", FakeImmich("4.0.0"), max_seconds=50, clock=lambda: next(ticks)
@@ -393,6 +426,16 @@ def test_limits_stop_capture_and_say_so(tmp_path: Path) -> None:
     assert result.truncated == "max_seconds" and result.captured == 0
     with pytest.raises(ValueError):
         _capture(tmp_path / "c", FakeImmich("4.0.0"), max_assets=0)
+
+
+def test_capture_deadline_also_stops_previews(tmp_path):
+    fake = FakeImmich("4.0.0")
+    ticks = iter([0.0, 0.0] + [100.0] * 10)
+    _, result = _capture(
+        tmp_path, fake, max_seconds=50, clock=lambda: next(ticks), captioner=ollama([], [])
+    )
+    assert result.truncated == "max_seconds" and result.captured == 1
+    assert not any(r.url.path.endswith("/thumbnail") for r in fake.requests)
 
 
 @pytest.mark.parametrize("version", ["3.1.0", "4.0.0"])
@@ -438,8 +481,46 @@ def test_replay_makes_one_event_per_asset_with_unlinked_people(
     assert search(index, "sunset", sources=["immich"])
 
 
+def test_missing_camera_does_not_imply_a_screenshot(tmp_path):
+    fake = FakeImmich("4.0.0")
+    fake.pages[0][0]["exifInfo"] = {}
+    inputs, _ = _capture(tmp_path / "in", fake)
+    output = RecallPaths.from_root(tmp_path / "out")
+    replay.rebuild_range(
+        inputs, output, first="2026-12-11", last="2026-12-11", sources=["immich"], timezone_name=TZ
+    )
+    photo = next(
+        row
+        for row in read_jsonl(output.normalized_event_path("2026-12-11"))
+        if row["kind"] == "photo"
+    )
+    assert photo["text"].startswith("Image dated 11:02 local time")
+
+
+def test_backup_folder_is_not_evidence_of_an_empty_day(tmp_path: Path) -> None:
+    inputs, result = _capture(tmp_path / "in", FakeImmich("4.0.0"))
+    output = RecallPaths.from_root(tmp_path / "out")
+    day = "2026-12-11"
+
+    def rebuild():
+        return replay.rebuild_range(
+            inputs, output, first=day, last=day, sources=["immich"], timezone_name=TZ
+        )[0]["status"]
+
+    assert rebuild() == "success"
+    saved = output.normalized_event_path(day).read_bytes()
+    result.path.parent.rename(inputs.raw / "immich" / "backup")
+    assert rebuild() == "missing"
+    assert output.normalized_event_path(day).read_bytes() == saved
+
+
 def test_latest_observation_moves_an_asset_to_its_new_day(tmp_path: Path) -> None:
     inputs, result = _capture(tmp_path / "in", FakeImmich("4.0.0"))
+    output = RecallPaths.from_root(tmp_path / "out")
+    replay.rebuild_range(
+        inputs, output, first="2026-12-11", last="2026-12-12", sources=["immich"], timezone_name=TZ
+    )
+    assert len(read_jsonl(output.normalized_event_path("2026-12-11"))) == 2
     first = read_jsonl(result.path)[0]
     later = json.loads(json.dumps(first))
     later["asset"]["fileCreatedAt"] = "2026-12-12T18:00:00Z"
@@ -449,13 +530,10 @@ def test_latest_observation_moves_an_asset_to_its_new_day(tmp_path: Path) -> Non
     trashed["asset"]["isTrashed"] = True
     write_jsonl(inputs.raw_capture_dir("immich", "2026-12-21") / "assets.jsonl", [trashed])
 
-    output = RecallPaths.from_root(tmp_path / "out")
     replay.rebuild_range(
         inputs, output, first="2026-12-11", last="2026-12-12", sources=["immich"], timezone_name=TZ
     )
-    assert not output.normalized_event_path("2026-12-11").exists() or not read_jsonl(
-        output.normalized_event_path("2026-12-11")
-    )
+    assert read_jsonl(output.normalized_event_path("2026-12-11")) == []
     moved = read_jsonl(output.normalized_event_path("2026-12-12"))
     assert [row["raw_ref"]["path"] for row in moved] == [
         str(inputs.raw_capture_dir("immich", "2026-12-20") / "assets.jsonl")
@@ -550,6 +628,17 @@ def test_captions_are_kept_and_unchanged_assets_are_not_saved_again(tmp_path: Pa
     photo = read_jsonl(output.normalized_event_path("2026-12-11"))[0]
     assert photo["text"].endswith("Shows (described by a local model): A beach at sunset.")
     assert photo["raw_fragment"]["captioned"] is True
+
+
+def test_capture_does_not_reuse_other_library_records(tmp_path):
+    _, initial = _capture(tmp_path, FakeImmich("4.0.0"), captioner=ollama(["First."], []))
+    rows = read_jsonl(initial.path)
+    for row in rows:
+        row["server"]["host"] = "previous.example.test"
+    write_jsonl(initial.path, rows)
+    _, result = _capture(tmp_path, FakeImmich("4.0.0"))
+    assert result.captured == 2
+    assert read_jsonl(initial.path)[2]["caption"] is None
 
 
 def test_coordinates_name_the_city_and_are_not_kept(

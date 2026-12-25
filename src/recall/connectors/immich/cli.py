@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import os
 from pathlib import Path
+from zoneinfo import ZoneInfoNotFoundError
 
 import typer
 from dotenv import load_dotenv
@@ -36,7 +37,7 @@ def capture_immich_command(
         typer.echo("Set IMMICH_URL and IMMICH_API_KEY (root .env or environment)", err=True)
         raise typer.Exit(1)
     paths.ensure_directories()
-    captioner = Captioner.from_env()
+    captioner = Captioner.from_env(max_seconds=max_seconds)
     try:
         with ImmichClient(url, key) as client:
             result = capture_immich(
@@ -50,7 +51,7 @@ def capture_immich_command(
                 max_seconds=max_seconds,
                 captioner=captioner,
             )
-    except (ImmichError, OSError, ValueError) as exc:
+    except (ImmichError, OSError, ValueError, ZoneInfoNotFoundError) as exc:
         typer.echo(str(exc), err=True)
         raise typer.Exit(1) from exc
     finally:

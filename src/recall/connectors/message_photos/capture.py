@@ -10,6 +10,7 @@ from __future__ import annotations
 import base64
 import hashlib
 import io
+import math
 import re
 import time
 from collections import Counter
@@ -27,7 +28,7 @@ from recall.connectors.immich.client import ImmichClient, ImmichError, blank
 from recall.normalize.time import local_date_for_timestamp
 from recall.photos.caption import Captioner
 from recall.photos.places import place_name
-from recall.storage.jsonl import read_jsonl, write_jsonl
+from recall.storage.jsonl import iter_jsonl, read_jsonl, write_jsonl
 from recall.storage.paths import RecallPaths
 
 SOURCE = "message-photo"
@@ -54,9 +55,9 @@ def fetch_attachment(client: httpx.Client, server_url: str, password: str, guid:
             if response.status_code != 200:
                 raise ValueError(f"HTTP {response.status_code}")
             for chunk in response.iter_bytes():
-                data += chunk
-                if len(data) > MAX_BYTES:
+                if len(data) + len(chunk) > MAX_BYTES:
                     raise ValueError("too large")
+                data += chunk
     except httpx.HTTPError as exc:
         raise ValueError(type(exc).__name__) from None
     return bytes(data)
@@ -117,13 +118,15 @@ def capture_message_photos(
     A failed fetch is not recorded, so it is tried again while its day is in range. A
     photo without a caption is fetched again only when a captioner can now describe it.
     """
+    if max_images < 1 or not math.isfinite(max_seconds) or max_seconds <= 0:
+        raise ValueError("Limits must be positive")
     result = MessagePhotoResult()
     deadline = time.monotonic() + max_seconds
     received_at = now().astimezone(timezone.utc).isoformat().replace("+00:00", "Z")
     saved = {
         row["parent"]["artifact_id"]: row
-        for path in sorted((paths.raw / SOURCE).glob(f"*/{FILENAME}"))
-        for row in read_jsonl(path)
+        for path in paths.raw_capture_files(SOURCE, FILENAME)
+        for _, row in iter_jsonl(path)
     }
     version = owner = None
     if immich is not None:
@@ -182,7 +185,7 @@ def capture_message_photos(
                 data = fetch_attachment(client, server_url, password, artifact["source_object_id"])
             except ValueError as exc:
                 result.counts["too_large" if str(exc) == "too large" else "fetch_failed"] += 1
-                if str(exc) == "too large":
+                if not before and str(exc) == "too large":
                     records.append({**record, "status": "skipped", "error": "too large"})
                 continue
             try:
@@ -199,7 +202,9 @@ def capture_message_photos(
                         record["caption"] = captioner.caption(image)
             except (OSError, SyntaxError, ValueError, Image.DecompressionBombError):
                 result.counts["unreadable"] += 1
-                records.append({**record, "status": "skipped", "error": "unreadable image"})
+                # A bad retry must not supersede an earlier, readable observation.
+                if not before:
+                    records.append({**record, "status": "skipped", "error": "unreadable image"})
                 continue
             if immich is not None and owner is not None and result.library_error is None:
                 try:

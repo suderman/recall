@@ -13,7 +13,12 @@ from recall.entities.enrich import enrich_events_with_people
 from recall.entities.storage import upsert_identities, upsert_identity_aliases
 from recall.normalize.events import NormalizedEvent, RawReference
 from recall.normalize.reply_tags import automated_number, reply_tags
-from recall.storage.jsonl import write_artifact_metadata, write_normalized_events
+from recall.storage.jsonl import (
+    iter_jsonl,
+    read_jsonl,
+    write_artifact_metadata,
+    write_normalized_events,
+)
 from recall.storage.paths import RecallPaths
 
 SOURCE = "gmessages"
@@ -25,19 +30,6 @@ def _raw_path(paths: RecallPaths, date: str) -> Path:
     if not path.exists():
         raise FileNotFoundError(f"Missing Google Messages raw capture for {date}")
     return path
-
-
-def _rows(path: Path) -> list[dict[str, Any]]:
-    rows = []
-    for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), start=1):
-        if line.strip():
-            try:
-                row = json.loads(line)
-            except json.JSONDecodeError as exc:
-                raise ValueError(f"Invalid Google Messages raw JSON at {path}:{number}") from exc
-            row["_line"] = number
-            rows.append(row)
-    return rows
 
 
 def _digest(text: str, size: int) -> str:
@@ -56,7 +48,7 @@ def _identity(participant: dict[str, Any] | None) -> tuple[str, str, str] | None
         return (
             f"ident_gmessages_participant_{_digest(participant_id, 16)}",
             "participant_id",
-            (participant_id),
+            participant_id,
         )
     return None
 
@@ -113,7 +105,7 @@ def normalize_gmessages_day(paths: RecallPaths, *, date: str) -> tuple[Path, Pat
     path = _raw_path(paths, date)
     raw_path = paths.relative_to_root(path)
     latest: dict[str, NormalizedEvent] = {}
-    for row in _rows(path):
+    for number, row in iter_jsonl(path):
         message, conversation = row["message"], row["conversation"]
         account = str(row.get("account") or "personal")
         event_id = f"evt_{_digest(f'gmessages:{account}:{message["message_id"]}', 20)}"
@@ -142,7 +134,7 @@ def normalize_gmessages_day(paths: RecallPaths, *, date: str) -> tuple[Path, Pat
             raw_ref=RawReference(
                 source=SOURCE,
                 path=raw_path,
-                locator={"line": row["_line"], "message_id": str(message["message_id"])},
+                locator={"line": number, "message_id": str(message["message_id"])},
             ),
             tags=["message", SOURCE] + _reply_tags(row),
         )
@@ -154,7 +146,7 @@ def normalize_gmessages_day(paths: RecallPaths, *, date: str) -> tuple[Path, Pat
 
 def sync_gmessages_entities(paths: RecallPaths, *, date: str) -> tuple[int, int]:
     paths.ensure_directories()
-    rows = _rows(_raw_path(paths, date))
+    rows = read_jsonl(_raw_path(paths, date))
     created_at = next((str(row["received_at"]) for row in rows if row.get("received_at")), "")
     created_at = created_at or f"{date}T00:00:00Z"
     identities: dict[str, dict[str, Any]] = {}

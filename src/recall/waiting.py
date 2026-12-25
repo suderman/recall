@@ -12,6 +12,7 @@ import re
 import sqlite3
 from collections import defaultdict
 from collections.abc import Callable, Iterable
+from contextlib import closing
 from dataclasses import asdict, dataclass, field
 from datetime import date, datetime, timedelta, timezone
 from email.parser import BytesHeaderParser
@@ -29,7 +30,8 @@ from recall.normalize.reply_tags import (
     MENTION,
     REACTION,
 )
-from recall.storage.jsonl import normalized_events_path
+from recall.normalize.time import event_datetime
+from recall.storage.jsonl import iter_jsonl
 from recall.storage.paths import RecallPaths
 from recall.storage.references import raw_reference
 
@@ -80,29 +82,23 @@ class _Located:
     line: int
 
 
-def _instant(value: str) -> datetime:
-    return datetime.fromisoformat(value.replace("Z", "+00:00"))
-
-
 def _load_events(roots: Iterable[RecallPaths], first: date, last: date) -> list[_Located]:
     """Recent chat events; a later root wins an identical event ID, as in the search index."""
     found: dict[str, _Located] = {}
     days = [first + timedelta(days=offset) for offset in range((last - first).days + 1)]
     for paths in roots:
         for day in days:
-            path = normalized_events_path(paths.normalized, day.isoformat())
+            path = paths.normalized_event_path(day.isoformat())
             if not path.is_file():
                 continue
-            with path.open(encoding="utf-8") as stream:
-                for number, line in enumerate(stream, 1):
-                    event = json.loads(line)
-                    tags = event.get("tags") or []
-                    if (
-                        event.get("kind") == "message"
-                        and event.get("source") in CHAT_SOURCES
-                        and (DIRECT in tags or GROUP in tags)
-                    ):
-                        found[event["event_id"]] = _Located(event, path, number)
+            for number, event in iter_jsonl(path):
+                tags = event.get("tags") or []
+                if (
+                    event.get("kind") == "message"
+                    and event.get("source") in CHAT_SOURCES
+                    and (DIRECT in tags or GROUP in tags)
+                ):
+                    found[event["event_id"]] = _Located(event, path, number)
     return list(found.values())
 
 
@@ -121,8 +117,7 @@ class _Names:
         database = paths.database if paths else None
         if database is None or not database.is_file():
             return
-        uri = f"file:{database}?mode=ro"
-        with sqlite3.connect(uri, uri=True) as connection:
+        with closing(sqlite3.connect(database.as_uri() + "?mode=ro", uri=True)) as connection:
             tables = {row[0] for row in connection.execute("select name from sqlite_master")}
             if not {"identities", "persons"} <= tables:
                 return
@@ -168,7 +163,7 @@ def _context_entry(event: dict[str, Any], names: _Names, tags: set[str]) -> dict
         "sender": "me" if from_me else names(event.get("sender_identity_id"), "unknown sender"),
         "from_me": from_me,
         "timestamp": event["timestamp"],
-        "text": " ".join(_readable(event, names, limit=CONTEXT_TEXT).split()),
+        "text": _readable(event, names, limit=CONTEXT_TEXT),
         "reaction": REACTION in tags,
     }
 
@@ -183,14 +178,16 @@ def chat_waiting(
     context: int = CONTEXT_MESSAGES,
 ) -> list[WaitingItem]:
     until = until or datetime.now(timezone.utc)
-    wanted = set(sources)
+    wanted = set(sources).intersection(CHAT_SOURCES)
+    if not wanted:
+        return []
     # Day files are local dates; read a day past each end and filter on the instant.
     located = [
         item
         for item in _load_events(
             roots, since.date() - timedelta(days=CONTEXT_DAYS), until.date() + timedelta(days=1)
         )
-        if item.event["source"] in wanted
+        if item.event["source"] in wanted and event_datetime(item.event["timestamp"]) <= until
     ]
     units: dict[tuple[str, str, str, str], list[_Located]] = defaultdict(list)
     for item in located:
@@ -199,7 +196,7 @@ def chat_waiting(
     names = _Names(people)
     items: list[WaitingItem] = []
     for unit, members in units.items():
-        members.sort(key=lambda item: _instant(item.event["timestamp"]))
+        members.sort(key=lambda item: event_datetime(item.event["timestamp"]))
         tags_of = [set(item.event.get("tags") or []) for item in members]
         # Writing, a tapback, or reacting to a message all count as answering.
         answered = max(
@@ -222,7 +219,7 @@ def chat_waiting(
             for item, tags in zip(members[answered + 1 :], tags_of[answered + 1 :], strict=True)
             if not tags & {FROM_ME, REACTION, AUTOMATED}
             and item.event.get("sender_identity_id") not in mine
-            and since <= _instant(item.event["timestamp"]) <= until
+            and since <= event_datetime(item.event["timestamp"])
         ]
         if not pending:
             continue
@@ -237,7 +234,7 @@ def chat_waiting(
             continue
         latest = pending[-1]
         event = latest.event
-        original, _ = raw_reference(event, latest.path)
+        original, raw_error = raw_reference(event, latest.path)
         sender = names(event.get("sender_identity_id"), event.get("conversation_label") or "")
         items.append(
             WaitingItem(
@@ -251,10 +248,10 @@ def chat_waiting(
                 unanswered=len(pending),
                 first_unanswered=pending[0].event["timestamp"],
                 evidence=f"{latest.path}:{latest.line}",
-                original=str(original) if original else None,
+                original=str(original) if original and not raw_error else None,
                 context=[
                     _context_entry(item.event, names, tags)
-                    for item, tags in list(zip(members, tags_of, strict=True))[-context:]
+                    for item, tags in zip(members[-context:], tags_of[-context:], strict=True)
                 ]
                 if context
                 else [],
@@ -269,10 +266,7 @@ NotmuchRunner = Callable[[list[str]], str]
 def _own_addresses(runner: NotmuchRunner) -> set[str]:
     addresses: set[str] = set()
     for key in ("user.primary_email", "user.other_email"):
-        try:
-            value = runner(["notmuch", "config", "get", key])
-        except RuntimeError:
-            continue
+        value = runner(["notmuch", "config", "get", key])
         addresses.update(part.strip().lower() for part in re.split(r"[;\n]", value) if part.strip())
     return addresses
 
@@ -468,12 +462,10 @@ def waiting(
     context: int = CONTEXT_MESSAGES,
 ) -> list[WaitingItem]:
     wanted = set(sources)
-    items = chat_waiting(
-        roots, people=people, since=since, sources=wanted & set(CHAT_SOURCES), context=context
-    )
+    items = chat_waiting(roots, people=people, since=since, sources=wanted, context=context)
     if "email" in wanted:
         items.extend(email_waiting(since=since, runner=email_runner, context=context))
-    return sorted(items, key=lambda item: _instant(item.timestamp), reverse=True)
+    return sorted(items, key=lambda item: event_datetime(item.timestamp), reverse=True)
 
 
 def render_waiting(items: list[WaitingItem], *, since: datetime) -> str:
@@ -483,7 +475,7 @@ def render_waiting(items: list[WaitingItem], *, since: datetime) -> str:
     plural = "" if len(items) == 1 else "s"
     lines = [f"Waiting on you: {len(items)} conversation{plural} since {local_since}", ""]
     for item in items:
-        when = _instant(item.timestamp).astimezone().strftime("%a %b %-d %H:%M")
+        when = event_datetime(item.timestamp).astimezone().strftime("%a %b %-d %H:%M")
         kind = (
             "direct" if item.direct else ("mentioned" if item.reason == "mention" else item.reason)
         )

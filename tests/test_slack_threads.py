@@ -11,7 +11,12 @@ import httpx
 import pytest
 
 from recall.connectors.slack.api import SlackApiClient
-from recall.connectors.slack.capture import SLACK_CURSOR_KEY, capture_slack_incremental
+from recall.connectors.slack.capture import (
+    SLACK_CURSOR_KEY,
+    capture_slack_incremental,
+    iso_datetime_to_slack_ts,
+    local_day_bounds,
+)
 from recall.connectors.slack.normalize import normalize_slack_day
 from recall.storage.jsonl import normalized_events_path
 from recall.storage.paths import RecallPaths
@@ -29,6 +34,16 @@ def _mountain_time(monkeypatch):
     yield
     monkeypatch.undo()
     time.tzset()
+
+
+@pytest.mark.parametrize("day,hours", [("2025-03-09", 23), ("2025-11-02", 25)])
+def test_daily_window_uses_local_offsets_at_both_ends(day, hours):
+    first, last = local_day_bounds(day)
+    assert Decimal(last) - Decimal(first) == hours * 3600 - Decimal("0.000001")
+
+
+def test_incremental_boundaries_keep_slack_microseconds():
+    assert iso_datetime_to_slack_ts("2026-03-31T12:00:00.999999Z") == "1774958400.999999"
 
 
 def at(day: int, hour: int, minute: int = 0) -> datetime:

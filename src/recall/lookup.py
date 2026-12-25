@@ -8,7 +8,7 @@ from contextlib import closing
 from pathlib import Path
 from typing import Any
 
-from recall.search import _owned, _read_only, render_results, search
+from recall.search import _owned, _read_only, render_results, search, search_bounds
 from recall.synthesize.org import _literal
 
 
@@ -25,20 +25,22 @@ def _start(index: Path, kind: str, query: str, scope: dict[str, Any]) -> tuple[d
     before = _snapshot(index)
     with closing(_read_only(index)) as db:
         _owned(db)
-        indexed = {
-            row[0] for row in db.execute("SELECT DISTINCT identity_id FROM event_identities")
-        }
-        labels: dict[str, set[str]] = {key: set() for key in indexed}
+        labels: dict[str, set[str]] = {}
         try:
             manifest = json.loads(
                 db.execute("SELECT value FROM metadata WHERE key='inputs'").fetchone()[0]
             )
             roots = manifest["roots"]
-            for observations in manifest["identity_labels"].values():
-                for identity, values in observations.items():
-                    if identity in indexed:
-                        labels[identity].update(values)
-        except (ValueError, TypeError, KeyError, AttributeError) as exc:
+            if kind == "person":
+                labels = {
+                    key: set()
+                    for (key,) in db.execute("SELECT DISTINCT identity_id FROM event_identities")
+                }
+                for observations in manifest["identity_labels"].values():
+                    for identity, values in observations.items():
+                        if identity in labels:
+                            labels[identity].update(values)
+        except (ValueError, TypeError, KeyError, AttributeError, IndexError) as exc:
             raise ValueError("Invalid Recall search input metadata; rebuild the index") from exc
         # Count distinct events, not calendar-day observations of the same event.
         rows = db.execute(
@@ -106,6 +108,7 @@ def person(
 ) -> dict:
     if not identity and not _words(name):
         raise ValueError("Provide a name or --identity")
+    first, last = search_bounds(first, last, limit)
     scope = {"from": first, "to": last, "sources": sources or [], "recent_limit": limit}
     packet, labels = _start(index, "person", name, scope)
     with closing(_read_only(index)) as db:
@@ -128,7 +131,7 @@ def person(
         identities.sort(key=lambda key: (key not in named, -counts.get(key, 0), key))
     packet["matched_identities"] = len(identities)
     packet["ambiguous"] = len(identities) > 1
-    # ponytail: cap broad names at 20 candidates; select an exact identity for more history.
+    # Select an exact identity to look beyond the first 20 candidates.
     packet["candidates_truncated"] = len(identities) > 20
     packet["candidates"] = []
     options: dict[str, Any] = {"first": first, "last": last, "sources": sources}
@@ -147,11 +150,8 @@ def person(
             }
         )
     packet["unlinked_name_mentions"] = []
-    if not identities:
-        if name.strip():
-            packet["unlinked_name_mentions"] = search(index, name, limit=limit, **options)
-        else:
-            search(index, identity="", limit=limit, **options)
+    if not identities and name.strip() and not identity:
+        packet["unlinked_name_mentions"] = search(index, name, limit=limit, **options)
     return _finish(index, packet)
 
 
@@ -166,6 +166,7 @@ def project(
 ) -> dict:
     if not _words(text):
         raise ValueError("Provide project words to match")
+    first, last = search_bounds(first, last, limit)
     scope = {"from": first, "to": last, "sources": sources or [], "recent_limit": limit}
     packet, _ = _start(index, "project", text, scope)
     recent = search(index, text, first=first, last=last, sources=sources, limit=limit)

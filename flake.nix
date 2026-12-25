@@ -117,6 +117,15 @@
           shellHook = ''
             # Only checkout source; inherited setup-hook paths include other Python versions.
             export PYTHONPATH="$PWD/src"
+            # Use the same local-day boundaries as the installed commands.
+            export PYTHONTZPATH="''${PYTHONTZPATH:-/etc/zoneinfo:${pkgs.tzdata}/share/zoneinfo}"
+            if [ -z "''${TZDIR-}" ]; then
+              if [ -d /etc/zoneinfo ]; then
+                export TZDIR=/etc/zoneinfo
+              else
+                export TZDIR=${pkgs.tzdata}/share/zoneinfo
+              fi
+            fi
             export RECALL_ROOT="''${RECALL_ROOT:-''${XDG_DATA_HOME:-$HOME/.local/share}/recall/archive}"
             export TELEGRAM_TDLIB_LIBRARY_PATH="${pkgs.tdlib}/lib/libtdjson.so"
             export LD_LIBRARY_PATH="${pkgs.lib.makeLibraryPath [ pkgs.tdlib ]}''${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"

@@ -111,7 +111,10 @@ class Captioner:
             )
             if response.status_code != 200:
                 raise ValueError(f"HTTP {response.status_code}")
-            text = " ".join(str(response.json()["response"]).split())
+            answer = response.json()["response"]
+            if not isinstance(answer, str):
+                raise ValueError("invalid caption")
+            text = " ".join(answer.split())
             sentences = re.split(r"(?<=[.!?]) (?=[A-Z])", text)
             kept = " ".join(part for part in sentences if not ABSENT.match(part))
             text = (kept or text)[:MAX_CHARS]

@@ -9,7 +9,7 @@ from recall.connectors.telegram.normalize import _reply_tags as telegram_reply_t
 from recall.normalize.reply_tags import automated_number, reply_tags
 from recall.storage.jsonl import normalized_events_path
 from recall.storage.paths import RecallPaths
-from recall.waiting import chat_waiting, email_waiting, render_waiting
+from recall.waiting import chat_waiting, email_waiting, render_waiting, waiting
 
 NOW = datetime(2026, 12, 9, 12, 0, tzinfo=timezone.utc)
 SINCE = NOW - timedelta(days=7)
@@ -71,6 +71,40 @@ def test_direct_chat_waits_until_answered_or_acknowledged(tmp_path):
     assert list(items) == [("bluebubbles", "Chat b")]
     assert items["bluebubbles", "Chat b"].unanswered == 2
     assert items["bluebubbles", "Chat b"].text == "dinner?"
+
+
+def test_future_reply_cannot_hide_pending_messages_or_enter_context(tmp_path):
+    events = [
+        _event(1, "telegram", "a", 15, tags=["direct"], text="Ready?"),
+        _event(2, "telegram", "a", -10, tags=["direct", "from_me"]),
+    ]
+    paths = _root(tmp_path, events)
+    [item] = chat_waiting([paths], people=None, since=SINCE, until=NOW)
+    assert [row["text"] for row in item.context] == ["Ready?"]
+
+
+def test_waiting_keeps_physical_line_numbers_and_hides_broken_links(tmp_path):
+    event = _event(1, "telegram", "a", 10, tags=["direct"])
+    event["raw_ref"] = {"path": "data/raw/missing.jsonl"}
+    paths = _root(tmp_path, [event])
+    path = paths.normalized_event_path(event["date"])
+    path.write_text("\n" + path.read_text())
+    [item] = chat_waiting([paths], people=None, since=SINCE, until=NOW)
+    assert item.evidence == f"{path}:2"
+    assert item.original is None
+
+
+def test_email_only_skips_chat_files_and_reports_broken_notmuch(tmp_path):
+    from recall.connectors.email.notmuch import NotmuchCommandError
+
+    paths = _root(tmp_path, [])
+    paths.normalized_event_path(NOW.date().isoformat()).write_text("unreadable")
+
+    def unavailable(_):
+        raise NotmuchCommandError("notmuch unavailable")
+
+    with pytest.raises(NotmuchCommandError, match="unavailable"):
+        waiting([paths], people=None, since=SINCE, sources=["email"], email_runner=unavailable)
 
 
 def test_groups_wait_only_when_jon_is_addressed(tmp_path):

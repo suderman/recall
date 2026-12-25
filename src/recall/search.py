@@ -52,6 +52,24 @@ def _read_only(path: Path) -> sqlite3.Connection:
     return sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True)
 
 
+def _identity_people(database: Path) -> dict[str, str]:
+    """Display names bound to identities, separate from observed aliases."""
+    if not database.is_file():
+        return {}
+    with closing(_read_only(database)) as db:
+        tables = {
+            name for (name,) in db.execute("SELECT name FROM sqlite_master WHERE type='table'")
+        }
+        if not {"identities", "persons"} <= tables:
+            return {}
+        return dict(
+            db.execute(
+                "SELECT i.identity_id, p.display_name FROM identities i "
+                "JOIN persons p ON p.person_id = i.person_id"
+            )
+        )
+
+
 def _owned(connection: sqlite3.Connection, *, replacing: bool = False) -> None:
     """Refuse a database this module did not write; a rebuild also replaces older formats."""
     row = connection.execute("SELECT value FROM metadata WHERE key='format'").fetchone()
@@ -120,25 +138,9 @@ def build_index(
                 for labels in labels_by_root.values():
                     for identity, values in labels.items():
                         observed_labels.setdefault(identity, set()).update(values)
-                # The person each identity is bound to, as named in the root's database.
                 people: dict[str, str] = {}
                 for paths in roots:
-                    if paths.database.exists():
-                        with closing(_read_only(paths.database)) as db:
-                            tables = {
-                                name
-                                for (name,) in db.execute(
-                                    "SELECT name FROM sqlite_master WHERE type='table'"
-                                )
-                            }
-                            if not {"identities", "persons"} <= tables:
-                                continue
-                            people.update(
-                                db.execute(
-                                    "SELECT i.identity_id, p.display_name FROM identities i "
-                                    "JOIN persons p ON p.person_id = i.person_id"
-                                ).fetchall()
-                            )
+                    people.update(_identity_people(paths.database))
                 for identity, name in people.items():
                     observed_labels.setdefault(identity, set()).add(name)
                 connection.executemany("INSERT INTO identity_people VALUES(?,?)", people.items())
@@ -146,11 +148,16 @@ def build_index(
                     "INSERT INTO identity_labels VALUES(?,?)",
                     [(key, value) for key, values in observed_labels.items() for value in values],
                 )
-                assignments = ",".join(f"{key}=excluded.{key}" for key in COLUMNS.split(",")[1:])
-                sql = f"INSERT INTO events({COLUMNS}) VALUES({','.join(['?'] * 13)}) "
+                columns = COLUMNS.split(",")
+                assignments = ",".join(f"{key}=excluded.{key}" for key in columns[1:])
+                sql = f"INSERT INTO events({COLUMNS}) VALUES({','.join('?' for _ in columns)}) "
                 sql += "ON CONFLICT(event_id) DO UPDATE SET " + assignments
-                seen_in_root: set[tuple[Path, str]] = set()
+                seen_in_root: set[str] = set()
+                current_root = None
                 for paths, path in files:
+                    if current_root != paths.root:
+                        seen_in_root.clear()
+                        current_root = paths.root
                     date.fromisoformat(path.stem)
                     data = path.read_bytes()
                     inputs[str(path)] = hashlib.sha256(data).hexdigest()
@@ -201,7 +208,7 @@ def build_index(
                             number,
                         )
                         connection.execute(sql, values)
-                        key = (paths.root, row["event_id"])
+                        key = row["event_id"]
                         if key not in seen_in_root and row["kind"] != "calendar_event":
                             connection.execute(
                                 "DELETE FROM event_dates WHERE event_id=?", (row["event_id"],)
@@ -253,6 +260,7 @@ def index_status(index: Path) -> dict[str, Any]:
         "roots": [],
         "inputs": [],
         "added_inputs": [],
+        "identity_people": "unverifiable",
         "sources": [],
         "errors": [],
         "note": "Unchanged indexed inputs do not prove capture freshness or completeness. "
@@ -294,6 +302,7 @@ def index_status(index: Path) -> dict[str, Any]:
                 )
             ):
                 raise ValueError("Invalid index manifest")
+            indexed_people = dict(db.execute("SELECT identity_id,name FROM identity_people"))
             report["events"] = db.execute("SELECT count(*) FROM events").fetchone()[0]
             report["sources"] = [
                 dict(zip(("source", "first_date", "last_date", "events"), row, strict=True))
@@ -305,6 +314,7 @@ def index_status(index: Path) -> dict[str, Any]:
             ]
         recorded_paths = {resolve_reference(Path(p)) for p in inputs}
         current_paths: set[Path] = set()
+        people: dict[str, str] = {}
         for root in roots:
             paths = RecallPaths.from_root(resolve_reference(Path(root)))
             item = {
@@ -324,11 +334,13 @@ def index_status(index: Path) -> dict[str, Any]:
             if snapshot.exists():
                 current_paths.add(resolve_reference(snapshot))
             try:
+                database = resolve_reference(paths.database)
+                people.update(_identity_people(database))
                 item["identity_labels"] = (
                     "unchanged"
                     if read_identity_labels(
                         paths,
-                        database=resolve_reference(paths.database),
+                        database=database,
                         snapshot=resolve_reference(snapshot),
                     )
                     == labels[root]
@@ -336,6 +348,8 @@ def index_status(index: Path) -> dict[str, Any]:
                 )
             except (OSError, ValueError, KeyError, TypeError, sqlite3.Error):
                 item["identity_labels"] = "unverifiable"
+        if all(root["identity_labels"] != "unverifiable" for root in report["roots"]):
+            report["identity_people"] = "unchanged" if indexed_people == people else "changed"
         report["added_inputs"] = sorted(str(p) for p in current_paths - recorded_paths)
         for recorded, expected in inputs.items():
             physical = resolve_reference(Path(recorded))
@@ -354,6 +368,7 @@ def index_status(index: Path) -> dict[str, Any]:
             )
         states = {r["status"] for r in report["inputs"]}
         label_states = {r["identity_labels"] for r in report["roots"]}
+        label_states.add(report["identity_people"])
         if "unreadable" in states or "unverifiable" in label_states:
             report["status"] = "unverifiable"
         elif (
@@ -371,6 +386,16 @@ def index_status(index: Path) -> dict[str, Any]:
     return report
 
 
+def search_bounds(first: str | None, last: str | None, limit: int) -> tuple[str | None, str | None]:
+    if not 1 <= limit <= 500:
+        raise ValueError("Search limit must be between 1 and 500")
+    first = date.fromisoformat(first).isoformat() if first is not None else None
+    last = date.fromisoformat(last).isoformat() if last is not None else None
+    if first and last and first > last:
+        raise ValueError("Search --from must not follow --to")
+    return first, last
+
+
 def search(
     index: Path,
     text: str = "",
@@ -383,13 +408,7 @@ def search(
     relevance: bool = False,
     oldest: bool = False,
 ) -> list[dict[str, Any]]:
-    if not 1 <= limit <= 500:
-        raise ValueError("Search limit must be between 1 and 500")
-    for day in (first, last):
-        if day:
-            date.fromisoformat(day)
-    if first and last and first > last:
-        raise ValueError("Search --from must not follow --to")
+    first, last = search_bounds(first, last, limit)
     terms = re.findall(r"\w+", text, flags=re.UNICODE)
     if text.strip() and not terms:
         raise ValueError("Search needs at least one word")

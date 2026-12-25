@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import sqlite3
 from pathlib import Path
 
 import typer
@@ -21,13 +22,14 @@ def capture_gmessages_command(
     paths = RecallPaths.from_root(resolve_root(root))
     try:
         result = capture_gmessages(paths, store=store or default_store(), account=account)
-    except (OSError, ValueError) as exc:
+        if result.path is not None:
+            # Journals and contact sync use the archive's identities.
+            sync_gmessages_entities(paths, date=result.path.parent.name)
+    except (OSError, ValueError, sqlite3.Error) as exc:
         typer.echo(str(exc), err=True)
         raise typer.Exit(1) from exc
-    if result.path is not None:
-        # Journals and the address-book sync name people through the archive's database.
-        sync_gmessages_entities(paths, date=result.path.parent.name)
     typer.echo(f"captured={result.captured}")
+    typer.echo(f"has_more={'yes' if result.has_more else 'no'}")
     typer.echo(f"raw={result.path or '-'}")
     typer.echo(f"cursor_before={result.cursor_before if result.cursor_before is not None else '-'}")
     typer.echo(f"cursor_after={result.cursor_after if result.cursor_after is not None else '-'}")

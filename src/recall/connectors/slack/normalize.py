@@ -1,43 +1,27 @@
 from __future__ import annotations
 
 import hashlib
-import json
 import re
 from collections import defaultdict
 from datetime import datetime, timezone
-from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import Any
 
 from recall.connectors.slack.capture import (
     parse_date,
     raw_capture_paths,
+    read_json,
+    ts_sort_key,
 )
 from recall.entities.enrich import enrich_events_with_people
 from recall.normalize.artifacts import NormalizedArtifact, RemoteLocator
 from recall.normalize.events import NormalizedEvent, RawReference
 from recall.normalize.reply_tags import reply_tags
-from recall.storage.jsonl import write_artifact_metadata, write_normalized_events
+from recall.storage.jsonl import read_jsonl, write_artifact_metadata, write_normalized_events
 from recall.storage.paths import RecallPaths
 
 URL_PATTERN = re.compile(r'https?://[^\s)>"]+')
 SLACK_LINK_PATTERN = re.compile(r"<([^>|]+)(?:\|([^>]+))?>")
-
-
-def load_json(path: Path) -> Any:
-    return json.loads(path.read_text(encoding="utf-8"))
-
-
-def load_jsonl(path: Path) -> list[dict[str, Any]]:
-    rows: list[dict[str, Any]] = []
-    with path.open(encoding="utf-8") as handle:
-        for index, line in enumerate(handle, start=1):
-            if not line.strip():
-                continue
-            row = json.loads(line)
-            row["_line_number"] = index
-            rows.append(row)
-    return rows
 
 
 def ts_to_iso(ts: str) -> str:
@@ -51,13 +35,6 @@ def ts_to_iso(ts: str) -> str:
         .isoformat()
         .replace("+00:00", "Z")
     )
-
-
-def ts_sort_key(value: str | None) -> Decimal:
-    try:
-        return Decimal(str(value or "0"))
-    except InvalidOperation:
-        return Decimal("0")
 
 
 def slack_identity_id(message: dict[str, Any]) -> str | None:
@@ -196,9 +173,9 @@ def normalize_slack_day(paths: RecallPaths, *, date: str) -> Path:
     if not metadata_path.exists() or not conversations_path.exists() or not messages_path.exists():
         raise FileNotFoundError(f"Missing Slack raw capture for {date} in {raw_dir}")
 
-    metadata = load_json(metadata_path)
-    conversations_list = load_json(conversations_path)
-    messages = load_jsonl(messages_path)
+    metadata = read_json(metadata_path)
+    conversations_list = read_json(conversations_path)
+    messages = read_jsonl(messages_path)
     conversations = {conversation["id"]: conversation for conversation in conversations_list}
     account = str(metadata.get("account") or "default")
 
@@ -209,6 +186,7 @@ def normalize_slack_day(paths: RecallPaths, *, date: str) -> Path:
 
     events: list[NormalizedEvent] = []
     artifacts: list[NormalizedArtifact] = []
+    raw_relative = paths.relative_to_root(messages_path)
 
     for row in sorted(
         messages,
@@ -229,7 +207,7 @@ def normalize_slack_day(paths: RecallPaths, *, date: str) -> Path:
                 (row["conversation_id"], thread_id)
             ) or conversation_participants.get(row["conversation_id"], [])
 
-        raw_relative = paths.relative_to_root(messages_path)
+        timestamp = ts_to_iso(str(message["ts"]))
         event_id = stable_event_id(account, row["conversation_id"], str(message["ts"]))
         raw_ref = RawReference(
             source="slack",
@@ -257,7 +235,7 @@ def normalize_slack_day(paths: RecallPaths, *, date: str) -> Path:
             account=account,
             conversation_id=row["conversation_id"],
             event_id=event_id,
-            timestamp=ts_to_iso(str(message["ts"])),
+            timestamp=timestamp,
             files=[
                 file_object
                 for file_object in message.get("files", [])
@@ -274,7 +252,7 @@ def normalize_slack_day(paths: RecallPaths, *, date: str) -> Path:
                 event_id=event_id,
                 source="slack",
                 account=account,
-                timestamp=ts_to_iso(str(message["ts"])),
+                timestamp=timestamp,
                 date=date,
                 kind="message",
                 conversation_id=row["conversation_id"],

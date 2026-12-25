@@ -39,6 +39,7 @@ def status(
     else:
         typer.echo(f"status={report['status']}")
         typer.echo(f"events={report.get('events', '-')}")
+        typer.echo(f"identity_people={report['identity_people']}")
         for group in ("roots", "inputs"):
             for item in report[group]:
                 typer.echo(f"{group}=" + json.dumps(item, ensure_ascii=True))

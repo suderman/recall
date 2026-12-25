@@ -76,6 +76,29 @@ def test_capture_is_incremental_and_leaves_secrets_behind(tmp_path):
     assert (second.captured, second.cursor_after) == (2, 20)
 
 
+def test_capture_progresses_through_tied_timestamps_and_later_messages(tmp_path):
+    store = _store(tmp_path)
+    _add_reply(store)
+    with sqlite3.connect(store / "gmcli.db") as db:
+        db.executemany(
+            "INSERT INTO messages (message_id, conversation_id, timestamp_ms, updated_at)"
+            " VALUES (?, 'c1', ?, 10)",
+            [("m3", FIRST), ("m4", FIRST)],
+        )
+    paths = RecallPaths.from_root(tmp_path / "archive")
+    first = capture_gmessages(paths, store=store, limit=2)
+    assert first.has_more and first.captured == 2 and first.cursor_after == 10
+    result = capture_gmessages(paths, store=store, limit=2)
+    assert not result.has_more and result.captured == 2
+    assert result.cursor_after == 20
+    assert {row["message"]["message_id"] for row in read_jsonl(result.path)} == {
+        "m1",
+        "m2",
+        "m3",
+        "m4",
+    }
+
+
 def test_replay_normalizes_messages_and_phone_identities(tmp_path):
     store = _store(tmp_path)
     _add_reply(store)
@@ -139,6 +162,7 @@ def test_capture_command_records_people_in_the_archive(tmp_path):
         app, ["capture", "gmessages", "--root", str(root), "--store", str(store)]
     )
     assert result.exit_code == 0, result.output
+    assert "has_more=no" in result.output
     with sqlite3.connect(RecallPaths.from_root(root).database) as db:
         values = {value for (value,) in db.execute("select value from identities")}
     assert "+14035550101" in values

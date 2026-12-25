@@ -4,9 +4,9 @@ import hashlib
 from dataclasses import dataclass
 from typing import Any
 
-from recall.connectors.slack.capture import raw_capture_paths
-from recall.connectors.slack.normalize import load_json, load_jsonl
+from recall.connectors.slack.capture import raw_capture_paths, read_json
 from recall.entities.storage import upsert_identities, upsert_identity_aliases
+from recall.storage.jsonl import read_jsonl
 from recall.storage.paths import RecallPaths
 
 
@@ -88,9 +88,9 @@ def sync_slack_entities(paths: RecallPaths, *, date: str) -> SlackEntitySyncResu
     if not metadata_path.exists() or not conversations_path.exists() or not messages_path.exists():
         raise FileNotFoundError(f"Missing Slack raw capture for {date} in {raw_dir}")
 
-    metadata = load_json(metadata_path)
-    conversations = load_json(conversations_path)
-    messages = load_jsonl(messages_path)
+    metadata = read_json(metadata_path)
+    conversations = read_json(conversations_path)
+    messages = read_jsonl(messages_path)
     user_lookup = metadata.get("users", {})
     user_profiles = _user_profiles(metadata)
     created_at = _fallback_created_at(metadata, date)

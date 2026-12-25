@@ -9,6 +9,7 @@ a local model describes it; its coordinates only while the city is looked up.
 from __future__ import annotations
 
 import io
+import math
 import time
 from collections import Counter
 from collections.abc import Callable
@@ -20,16 +21,16 @@ from typing import Any
 
 from PIL import Image
 
-from recall.connectors.immich.client import ImmichClient, ImmichError, blank
+from recall.connectors.immich.client import PAGE_SIZE, ImmichClient, ImmichError, blank
 from recall.normalize.time import day_bounds, event_date, event_datetime, local_date_for_timestamp
 from recall.photos.caption import PER_DAY, Captioner, sample
 from recall.photos.places import place_name
-from recall.storage.jsonl import read_jsonl, write_jsonl
+from recall.storage.jsonl import iter_jsonl, write_jsonl
 from recall.storage.paths import RecallPaths
 
 SOURCE = "immich"
 MAX_DAYS = 31
-# Temporary uploads by June and the proposed message scan; archived, but never kept.
+# Exclude temporary scans from older imports.
 SCAN_PREFIXES = ("june-scan.", "recall-scan-")
 EXIF_FIELDS = (
     "dateTimeOriginal",
@@ -87,12 +88,13 @@ def _place(exif: dict[str, Any]) -> str | None:
     return ", ".join(v for k in ("city", "state", "country") if (v := blank(exif.get(k)))) or None
 
 
-def latest_records(paths: RecallPaths) -> dict[str, dict[str, Any]]:
-    """The last saved record of each asset, by asset ID."""
+def latest_records(paths: RecallPaths, host: str, owner: str) -> dict[str, dict[str, Any]]:
+    """Asset IDs are local to an Immich library."""
     latest = {}
-    for path in sorted((paths.raw / SOURCE).glob("*/assets.jsonl")):
-        for row in read_jsonl(path):
-            latest[row["asset"]["id"]] = row
+    for path in paths.raw_capture_files(SOURCE, "assets.jsonl"):
+        for _, row in iter_jsonl(path):
+            if row["server"]["host"] == host and row["asset"]["ownerId"] == owner:
+                latest[row["asset"]["id"]] = row
     return latest
 
 
@@ -184,6 +186,7 @@ def _add_captions(
     captioner: Captioner,
     records: list[dict[str, Any]],
     timezone_name: str,
+    expired: Callable[[], bool],
 ) -> int:
     """Describe up to PER_DAY photos of each local day, newest day first."""
     days: dict[str, list[dict[str, Any]]] = {}
@@ -200,12 +203,14 @@ def _add_captions(
             first=lambda r: r["asset"]["isFavorite"] or any(p["name"] for p in r["people"]),
             limit=room,
         ):
-            if not captioner.available:
+            if expired() or not captioner.available:
                 return made
             try:
                 with Image.open(io.BytesIO(client.preview(record["asset"]["id"]))) as image:
+                    if expired():
+                        return made
                     record["caption"] = captioner.caption(image)
-            except (ImmichError, OSError, Image.DecompressionBombError):
+            except (ImmichError, OSError, SyntaxError, ValueError, Image.DecompressionBombError):
                 continue  # no preview yet, or not an image; tried again next night
             made += record["caption"] is not None
     return made
@@ -236,7 +241,7 @@ def capture_immich(
         raise ValueError("--to must be on or after --from")
     if (end_day - start_day).days + 1 > MAX_DAYS:
         raise ValueError(f"Capture at most {MAX_DAYS} days at a time")
-    if max_assets < 1 or max_seconds <= 0:
+    if max_assets < 1 or not math.isfinite(max_seconds) or max_seconds <= 0:
         raise ValueError("Limits must be positive")
     deadline = clock() + max_seconds
     start, _ = day_bounds(first, timezone_name)
@@ -247,21 +252,32 @@ def capture_immich(
     client.check_permissions()
     owner_id = client.owner_id()
     result = ImmichCaptureResult(version=str(version), paging=paging, owner_id=owner_id)
+
+    def expired() -> bool:
+        if clock() < deadline:
+            return False
+        result.truncated = "max_seconds"
+        return True
+
     received_at = _utc(now())
     host = client.origin.split("://", 1)[1]
     server = {"url": client.origin, "host": host, "version": str(version), "owner_id": owner_id}
 
     records: list[dict[str, Any]] = []
     seen: set[str] = set()
-    pages = client.search_taken(version, taken_from=_utc(start), taken_before=_utc(end))
-    for page in pages:
+    pages = client.search_taken(
+        version,
+        taken_from=_utc(start),
+        taken_before=_utc(end),
+        page_size=min(PAGE_SIZE, max_assets),
+    )
+    for page, has_more in pages:
         result.pages += 1
         for asset in page:
             if result.fetched >= max_assets:
                 result.truncated = "max_assets"
                 break
-            if clock() >= deadline:
-                result.truncated = "max_seconds"
+            if expired():
                 break
             result.fetched += 1
             if not isinstance(asset, dict):
@@ -277,20 +293,19 @@ def capture_immich(
             records.append(
                 asset_record(asset, account=account, server=server, received_at=received_at)
             )
-        if result.truncated:
-            break
-        if clock() >= deadline:
-            result.truncated = "max_seconds"
+        if has_more and result.fetched >= max_assets:
+            result.truncated = "max_assets"
+        if result.truncated or expired():
             break
     pages.close()
 
-    saved = latest_records(paths)
+    saved = latest_records(paths, host, owner_id)
     for record in records:
         before = saved.get(record["asset"]["id"])
         if before and before["asset"]["checksum"] == record["asset"]["checksum"]:
             record["caption"] = before["caption"]
     if captioner is not None:
-        result.captioned = _add_captions(client, captioner, records, timezone_name)
+        result.captioned = _add_captions(client, captioner, records, timezone_name, expired)
         result.caption_error = captioner.error
 
     def content(record: dict[str, Any]) -> dict[str, Any]:

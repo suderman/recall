@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import hashlib
-import json
 import re
 from datetime import datetime, timezone
 from pathlib import Path
@@ -13,22 +12,10 @@ from recall.entities.enrich import enrich_events_with_people
 from recall.normalize.artifacts import NormalizedArtifact, RemoteLocator
 from recall.normalize.events import NormalizedEvent, RawReference
 from recall.normalize.reply_tags import reply_tags
-from recall.storage.jsonl import write_artifact_metadata, write_normalized_events
+from recall.storage.jsonl import iter_jsonl, write_artifact_metadata, write_normalized_events
 from recall.storage.paths import RecallPaths
 
 URL_PATTERN = re.compile(r'https?://[^\s)>"]+')
-
-
-def _load_raw_updates(path: Path) -> list[dict[str, Any]]:
-    rows: list[dict[str, Any]] = []
-    with path.open(encoding="utf-8") as handle:
-        for index, line in enumerate(handle, start=1):
-            if not line.strip():
-                continue
-            row = json.loads(line)
-            row["_line_number"] = index
-            rows.append(row)
-    return rows
 
 
 def _to_iso(value: int | float | str | None, fallback: str) -> str:
@@ -540,7 +527,7 @@ def only_skipped_updates(paths: RecallPaths, *, date: str) -> bool:
     in supergroups or channels that are not allowed. A quiet night looks like this."""
     _, updates_path = raw_capture_paths(paths, date)
     allowed_supergroups = set(load_telegram_config(paths).allowed_supergroup_chat_ids)
-    for row in _load_raw_updates(updates_path):
+    for _, row in iter_jsonl(updates_path):
         payload = row.get("payload")
         if not isinstance(payload, dict) or not str(payload.get("@type")).startswith("update"):
             return False
@@ -563,13 +550,14 @@ def normalize_telegram_day(paths: RecallPaths, *, date: str) -> tuple[Path, Path
     if not updates_path.exists():
         raise FileNotFoundError(f"Missing Telegram raw capture for {date} in {raw_dir}")
 
-    rows = _load_raw_updates(updates_path)
+    rows = list(iter_jsonl(updates_path))
+    raw_path = paths.relative_to_root(updates_path)
     allowed_supergroups = set(load_telegram_config(paths).allowed_supergroup_chat_ids)
-    view = _self_view(rows)
+    view = _self_view([row for _, row in rows])
     events: list[NormalizedEvent] = []
     artifacts: list[NormalizedArtifact] = []
 
-    for row in rows:
+    for number, row in rows:
         payload_value = row.get("payload")
         payload: dict[str, Any] = payload_value if isinstance(payload_value, dict) else {}
         message = _message(payload)
@@ -589,7 +577,6 @@ def normalize_telegram_day(paths: RecallPaths, *, date: str) -> tuple[Path, Path
         timestamp = _to_iso(message.get("date"), str(row.get("received_at") or f"{date}T00:00:00Z"))
         account = str(row.get("account") or "personal")
         event_id = _event_id(account, chat_id, message_id)
-        raw_path = paths.relative_to_root(updates_path)
         text, tags = _extract_text_and_tags(content)
         event_artifacts = _artifact_records(
             account=account,
@@ -598,7 +585,7 @@ def normalize_telegram_day(paths: RecallPaths, *, date: str) -> tuple[Path, Path
             event_id=event_id,
             timestamp=timestamp,
             raw_path=raw_path,
-            line_number=row["_line_number"],
+            line_number=number,
         )
         artifacts.extend(event_artifacts)
         thread = _thread_id(message)
@@ -622,7 +609,7 @@ def normalize_telegram_day(paths: RecallPaths, *, date: str) -> tuple[Path, Path
                     source="telegram",
                     path=raw_path,
                     locator={
-                        "line": row["_line_number"],
+                        "line": number,
                         "message_id": message_id,
                         "chat_id": chat_id,
                     },

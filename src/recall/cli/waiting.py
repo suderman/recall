@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import sqlite3
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -58,6 +59,8 @@ def waiting_command(
         )
     except NotmuchCommandError as exc:
         raise typer.BadParameter(f"{exc}; pass --source to skip email") from exc
+    except (OSError, ValueError, sqlite3.Error) as exc:
+        raise typer.BadParameter(str(exc)) from exc
     if as_json:
         typer.echo(json.dumps([item.to_record() for item in items], ensure_ascii=False, indent=2))
     else:

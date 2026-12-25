@@ -1,15 +1,14 @@
 from __future__ import annotations
 
 import hashlib
-import json
 from dataclasses import dataclass
-from pathlib import Path
 from typing import Any
 
 from recall.connectors.bluebubbles.capture import raw_capture_paths
 from recall.connectors.bluebubbles.messages import participant_values
 from recall.connectors.bluebubbles.normalize import _identity_id, _identity_kind
 from recall.entities.storage import upsert_identities, upsert_identity_aliases
+from recall.storage.jsonl import read_jsonl
 from recall.storage.paths import RecallPaths
 
 
@@ -17,15 +16,6 @@ from recall.storage.paths import RecallPaths
 class BlueBubblesEntitySyncResult:
     identities_synced: int
     aliases_synced: int
-
-
-def _load_raw_events(path: Path) -> list[dict[str, Any]]:
-    rows: list[dict[str, Any]] = []
-    with path.open(encoding="utf-8") as handle:
-        for line in handle:
-            if line.strip():
-                rows.append(json.loads(line))
-    return rows
 
 
 def _identity_alias_id(identity_id: str, value: str, source: str) -> str:
@@ -86,7 +76,7 @@ def sync_bluebubbles_entities(paths: RecallPaths, *, date: str) -> BlueBubblesEn
     if not events_path.exists():
         raise FileNotFoundError(f"Missing BlueBubbles raw capture for {date} in {raw_dir}")
 
-    rows = _load_raw_events(events_path)
+    rows = read_jsonl(events_path)
     created_at = _created_at(rows, date)
     observed = sorted(_observed_values(rows))
     identity_rows: list[dict[str, Any]] = []

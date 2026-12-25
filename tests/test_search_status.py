@@ -84,6 +84,26 @@ def test_status_detects_input_changes(tmp_path, change):
         )
 
 
+def test_status_detects_renames_of_people_used_in_search(tmp_path):
+    paths, _ = fixture(tmp_path)
+    paths.state.mkdir(parents=True)
+    with sqlite3.connect(paths.database) as db:
+        db.executescript(
+            "CREATE TABLE identities(identity_id,value,label,person_id);"
+            "CREATE TABLE identity_aliases(identity_id,value);"
+            "CREATE TABLE persons(person_id,display_name);"
+            "INSERT INTO persons VALUES ('p','Alex');"
+            "INSERT INTO identities VALUES ('id','address','Email','p');"
+        )
+        build_index([paths])
+        assert status(paths)[1]["status"] == "unchanged"
+        db.execute("UPDATE persons SET display_name='Avery'")
+    result, report = status(paths)
+    assert result.exit_code == 1
+    assert report["status"] == "stale"
+    assert report["identity_people"] == "changed"
+
+
 def test_status_keeps_overlay_order_and_empty_root(tmp_path):
     paths, _ = fixture(tmp_path / "base")
     overlay, _ = fixture(tmp_path / "overlay")

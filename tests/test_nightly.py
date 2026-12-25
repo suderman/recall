@@ -108,6 +108,13 @@ def test_one_failed_day_does_not_block_the_rest(tmp_path):
     assert "journal for 2026-10-11 failed" in result.stderr
 
 
+def test_out_of_order_days_replay_from_the_earliest_request(tmp_path):
+    result, lines, _ = _nightly(tmp_path, "2026-10-12", "2026-10-09")
+    assert result.returncode == 0, result.stderr
+    assert "--from 2026-10-09 " in next(line for line in lines if line.startswith("rebuild"))
+    assert _journal_days(lines) == ["2026-10-12", "2026-10-09"]
+
+
 def test_search_index_failure_still_writes_journals(tmp_path):
     result, lines, _ = _nightly(tmp_path, "2026-10-12", failed_stage="search")
     assert result.returncode == 1

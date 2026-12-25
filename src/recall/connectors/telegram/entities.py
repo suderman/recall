@@ -1,9 +1,7 @@
 from __future__ import annotations
 
 import hashlib
-import json
 from dataclasses import dataclass
-from pathlib import Path
 from typing import Any
 
 from recall.connectors.telegram.capture import parse_date, raw_capture_paths
@@ -15,6 +13,7 @@ from recall.entities.storage import (
     upsert_persons,
     upsert_resolutions,
 )
+from recall.storage.jsonl import read_jsonl
 from recall.storage.paths import RecallPaths
 
 
@@ -25,17 +24,6 @@ class TelegramEntitySyncResult:
     aliases_synced: int
     person_aliases_synced: int
     resolutions_synced: int
-
-
-def _load_raw_updates(path: Path) -> list[dict[str, Any]]:
-    rows: list[dict[str, Any]] = []
-    with path.open(encoding="utf-8") as handle:
-        for number, line in enumerate(handle, 1):
-            if line.strip():
-                row = json.loads(line)
-                row["_line_number"] = number
-                rows.append(row)
-    return rows
 
 
 def _hash_id(prefix: str, *parts: str) -> str:
@@ -233,7 +221,7 @@ def sync_telegram_entities(paths: RecallPaths, *, date: str) -> TelegramEntitySy
     if not updates_path.exists():
         raise FileNotFoundError(f"Missing Telegram raw capture for {date} in {raw_dir}")
 
-    rows = _load_raw_updates(updates_path)
+    rows = read_jsonl(updates_path)
     allowed_supergroups = set(load_telegram_config(paths).allowed_supergroup_chat_ids)
     created_at = _created_at(rows, date)
     person_rows: list[dict[str, Any]] = []

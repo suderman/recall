@@ -6,6 +6,7 @@ import hashlib
 import json
 import sqlite3
 import time
+from contextlib import closing
 from dataclasses import replace
 from datetime import date as Date
 from datetime import timedelta
@@ -19,7 +20,11 @@ from recall.connectors.calendar.normalize import normalize_calendar_day
 from recall.connectors.email.entities import sync_email_entities
 from recall.connectors.email.normalize import normalize_email_day
 from recall.connectors.gmessages.normalize import normalize_gmessages_day, sync_gmessages_entities
-from recall.connectors.immich.normalize import normalize_immich_day, sync_immich_entities
+from recall.connectors.immich.normalize import (
+    normalize_immich_day,
+    observed_immich_days,
+    sync_immich_entities,
+)
 from recall.connectors.message_photos.normalize import (
     normalize_message_photos_day,
     sync_message_photos_entities,
@@ -96,29 +101,9 @@ def artifact_from_record(row: dict[str, Any]) -> NormalizedArtifact:
 def _snapshot_database(source: Path, destination: Path) -> None:
     if source.exists():
         destination.parent.mkdir(parents=True, exist_ok=True)
-        with sqlite3.connect(source.as_uri() + "?mode=ro", uri=True) as src:
-            with sqlite3.connect(destination) as dst:
+        with closing(sqlite3.connect(source.as_uri() + "?mode=ro", uri=True)) as src:
+            with closing(sqlite3.connect(destination)) as dst:
                 src.backup(dst)
-
-
-def _raw_inputs(paths: RecallPaths, source: str) -> list[Path]:
-    directory = paths.raw / source
-    if not directory.exists():
-        return []
-    # Scan every saved capture day: late arrivals can live arbitrarily far from event day.
-    return sorted(
-        path
-        for path in directory.iterdir()
-        if path.is_dir() and len(path.name) == 10 and _is_date(path.name)
-    )
-
-
-def _is_date(value: str) -> bool:
-    try:
-        Date.fromisoformat(value)
-        return True
-    except ValueError:
-        return False
 
 
 def _validate_references(rows: list[dict[str, Any]]) -> None:
@@ -133,6 +118,8 @@ def _validate_references(rows: list[dict[str, Any]]) -> None:
 def _preserve_input_downloads(
     inputs: RecallPaths, source: str, artifacts: list[dict[str, Any]]
 ) -> None:
+    if not artifacts:
+        return
     by_id: dict[str, list[dict[str, Any]]] = {}
     for row in artifacts:
         by_id.setdefault(row["artifact_id"], []).append(row)
@@ -240,6 +227,7 @@ def _rebuild(
         path.relative_to(Path(__file__).parents[1]).as_posix(): file_hash(path)
         for path in sorted(Path(__file__).parents[1].rglob("*.py"))
     }
+    code_hash = hashlib.sha256(json.dumps(code, sort_keys=True).encode()).hexdigest()
     with TemporaryDirectory(prefix="recall-rebuild-") as temporary:
         staging = RecallPaths.from_root(Path(temporary))
         staging.ensure_directories()
@@ -264,7 +252,7 @@ def _rebuild(
             staging = replace(staging, sources_config=inputs.sources_config)
         try:
             for source in sources:
-                capture_dirs = _raw_inputs(inputs, source) if source in RAW_SOURCES else []
+                capture_dirs = inputs.raw_capture_dirs(source) if source in RAW_SOURCES else []
                 files = [
                     path
                     for directory in capture_dirs
@@ -302,12 +290,15 @@ def _rebuild(
                     and old.get("fingerprint") == fingerprint
                     and cache.exists()
                     and artifact_cache.exists()
-                    and old.get("events_hash") == file_hash(cache)
-                    and old.get("artifacts_hash") == file_hash(artifact_cache)
+                    and (events_hash := file_hash(cache)) == old.get("events_hash")
+                    and (artifacts_hash := file_hash(artifact_cache)) == old.get("artifacts_hash")
                 )
                 failure = None
                 unsupported_days: set[str] = set()
+                observed_days: set[str] = set()
                 try:
+                    if source == "immich":
+                        observed_days = observed_immich_days(staging, timezone_name, account)
                     if cached:
                         events, artifacts = read_jsonl(cache), read_jsonl(artifact_cache)
                         unsupported_days = set(old.get("unsupported_capture_days", []))
@@ -319,8 +310,8 @@ def _rebuild(
                             normalized = read_jsonl(staging.normalized_event_path(directory.name))
                             if (
                                 source not in SUPERSEDING_SOURCES
-                                and read_jsonl(directory / filename)
                                 and not any(row["source"] == source for row in normalized)
+                                and read_jsonl(directory / filename)
                                 and not (
                                     source in QUIET_DAYS
                                     and QUIET_DAYS[source](staging, date=directory.name)
@@ -351,6 +342,8 @@ def _rebuild(
                         _validate_references(events)
                         write_jsonl(cache, events)
                         write_jsonl(artifact_cache, artifacts)
+                        events_hash = file_hash(cache)
+                        artifacts_hash = file_hash(artifact_cache)
                     else:
                         events, artifacts = [], []
                 except Exception as exc:
@@ -368,10 +361,9 @@ def _rebuild(
                     elif source in RAW_SOURCES:
                         if day in unsupported_days:
                             status = "unsupported"
-                        elif not rows and day not in capture_day_names:
-                            status = "missing"
                         elif not rows:
-                            status = "captured-empty"
+                            covered = day in capture_day_names or day in observed_days
+                            status = "captured-empty" if covered else "missing"
                     else:
                         try:
                             # Clear this source's staging contribution before a fresh local query.
@@ -419,25 +411,16 @@ def _rebuild(
                         "input_manifest": output.relative_to_root(input_manifest),
                         "entity_hash": entity_hash,
                         "entity_config_hashes": config_hashes,
-                        "code_hash": hashlib.sha256(
-                            json.dumps(code, sort_keys=True).encode()
-                        ).hexdigest(),
+                        "code_hash": code_hash,
                         "query_snapshot_hash": snapshot_hash,
                         "unsupported_capture_days": sorted(unsupported_days),
-                        "capture_day_present": any(path.name == day for path in capture_dirs),
+                        "capture_day_present": day in capture_day_names,
                     }
                     if status in {"success", "captured-empty", "queried-empty"}:
                         _publish_day(output, source, day, rows, artifacts, account)
                         retain_labels(staging, output, rows)
-                    if (
-                        source in RAW_SOURCES
-                        and cache.exists()
-                        and artifact_cache.exists()
-                        and not failure
-                    ):
-                        job.update(
-                            events_hash=file_hash(cache), artifacts_hash=file_hash(artifact_cache)
-                        )
+                    if source in RAW_SOURCES and not failure:
+                        job.update(events_hash=events_hash, artifacts_hash=artifacts_hash)
                     jobs[(source, day)] = job
                     unsaved = True
                     # Checkpoint at most every 30 seconds, and always after a source's last day.

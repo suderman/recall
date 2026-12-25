@@ -9,6 +9,7 @@ from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import Any, Protocol
 
+from recall.storage.jsonl import read_jsonl, write_jsonl, write_text_atomic
 from recall.storage.paths import RecallPaths
 from recall.storage.state import ConnectorCursor, set_connector_cursor
 
@@ -78,18 +79,17 @@ def parse_date(value: str) -> date_type:
 
 def local_day_bounds(value: str) -> tuple[str, str]:
     target_date = parse_date(value)
-    local_tz = datetime.now().astimezone().tzinfo or timezone.utc
-    start = datetime.combine(target_date, time(0, 0, 0), tzinfo=local_tz)
-    end = datetime.combine(target_date, time(23, 59, 59, 999000), tzinfo=local_tz)
-    return (f"{start.timestamp():.3f}", f"{end.timestamp():.3f}")
+    # Resolve the host's local offset at each boundary, including on DST changes.
+    start = datetime.combine(target_date, time.min).astimezone()
+    end = datetime.combine(target_date, time.max).astimezone()
+    return f"{start.timestamp():.6f}", f"{end.timestamp():.6f}"
 
 
 def iso_datetime_to_slack_ts(value: str) -> str:
-    normalized = value.replace("Z", "+00:00")
-    parsed = datetime.fromisoformat(normalized)
+    parsed = datetime.fromisoformat(value)
     if parsed.tzinfo is None:
         parsed = parsed.replace(tzinfo=timezone.utc)
-    return f"{parsed.timestamp():.3f}"
+    return f"{parsed.timestamp():.6f}"
 
 
 def local_date_for_ts(value: str) -> str:
@@ -255,31 +255,8 @@ def read_json(path: Path) -> Any:
         raise ValueError(f"Invalid Slack JSON at {path}:{exc.lineno}") from exc
 
 
-def read_jsonl(path: Path) -> list[dict[str, Any]]:
-    rows: list[dict[str, Any]] = []
-    with path.open(encoding="utf-8") as handle:
-        for number, line in enumerate(handle, 1):
-            if line.strip():
-                try:
-                    rows.append(json.loads(line))
-                except json.JSONDecodeError as exc:
-                    raise ValueError(f"Invalid Slack JSONL at {path}:{number}") from exc
-    return rows
-
-
 def write_json(path: Path, payload: Any) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(
-        json.dumps(payload, indent=2, sort_keys=True, ensure_ascii=True) + "\n", encoding="utf-8"
-    )
-
-
-def write_jsonl(path: Path, rows: list[dict[str, Any]]) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    with path.open("w", encoding="utf-8") as handle:
-        for row in rows:
-            handle.write(json.dumps(row, sort_keys=True, ensure_ascii=True))
-            handle.write("\n")
+    write_text_atomic(path, json.dumps(payload, indent=2, sort_keys=True, ensure_ascii=True) + "\n")
 
 
 def collect_slack_window(
@@ -670,7 +647,7 @@ def capture_slack_incremental(
     latest = (
         iso_datetime_to_slack_ts(until)
         if until is not None
-        else f"{datetime.now().timestamp():.3f}"
+        else f"{datetime.now(timezone.utc).timestamp():.6f}"
     )
     # Read history from before the cursor to find older threads with new replies.
     history_oldest = (

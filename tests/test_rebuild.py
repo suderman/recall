@@ -77,6 +77,25 @@ def test_late_arrival_exact_dedupe_and_cached_resume(tmp_path, monkeypatch):
     assert not inputs.database.exists()
 
 
+def test_rebuild_hashes_each_range_cache_once_even_on_resume(tmp_path, monkeypatch):
+    inputs, output = _workspaces(tmp_path)
+    _telegram(inputs)
+    calls = []
+    digest = replay.file_hash
+
+    def counted(path):
+        if path.name in {"telegram-events.jsonl", "telegram-artifacts.jsonl"}:
+            calls.append(path.name)
+        return digest(path)
+
+    monkeypatch.setattr(replay, "file_hash", counted)
+    for _ in range(2):
+        calls.clear()
+        jobs = _run(inputs, output)
+        assert sorted(calls) == ["telegram-artifacts.jsonl", "telegram-events.jsonl"]
+        assert len({job["events_hash"] for job in jobs}) == 1
+
+
 def test_failure_and_missing_input_preserve_previous_output(tmp_path):
     inputs, output = _workspaces(tmp_path)
     raw = _telegram(inputs)

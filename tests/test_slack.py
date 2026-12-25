@@ -7,11 +7,13 @@ from decimal import Decimal
 from pathlib import Path
 
 import httpx
+import pytest
 
 from recall.connectors.slack.capture import (
     SLACK_CURSOR_KEY,
     capture_slack_day,
     capture_slack_incremental,
+    write_jsonl,
 )
 from recall.connectors.slack.entities import sync_slack_entities
 from recall.connectors.slack.normalize import normalize_slack_day
@@ -248,6 +250,15 @@ def test_capture_slack_day_writes_expected_raw_files(tmp_path) -> None:
 
     message_lines = result.messages_path.read_text(encoding="utf-8").splitlines()
     assert len(message_lines) == 4
+
+
+def test_interrupted_slack_rewrite_keeps_the_previous_raw_file(tmp_path):
+    target = tmp_path / "messages.jsonl"
+    write_jsonl(target, [{"original": True}])
+    before = target.read_bytes()
+    with pytest.raises(TypeError):
+        write_jsonl(target, [{"new": True}, {"malformed": object()}])
+    assert target.read_bytes() == before
 
 
 def test_normalize_slack_day_builds_daily_events(tmp_path) -> None:

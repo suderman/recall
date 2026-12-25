@@ -34,8 +34,10 @@ def capture_message_photos_command(
     load_dotenv(paths.root / ".env")
     config = load_bluebubbles_config(RecallPaths.from_root(config_root.expanduser().resolve()))
     password = os.getenv(config.password_env_var, "")
-    captioner = Captioner.from_env(max_seconds=max_seconds)
-    if not config.server_url or not password or captioner is None:
+    captioner = (
+        Captioner.from_env(max_seconds=max_seconds) if config.server_url and password else None
+    )
+    if captioner is None:
         typer.echo(
             f"Set server_url in bluebubbles.toml, {config.password_env_var} and RECALL_VISION_URL",
             err=True,

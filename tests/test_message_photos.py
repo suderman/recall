@@ -143,6 +143,30 @@ def test_a_photo_becomes_a_cited_event_without_its_coordinates_or_bytes(
     assert event["raw_ref"]["locator"] == {"line": 1}
 
 
+def test_citation_counts_blank_lines_in_the_raw_file(tmp_path: Path, archive: RecallPaths) -> None:
+    result = _capture(
+        archive, _messages(tmp_path / "messages", ["AT_1"]), _bluebubbles({"AT_1": picture()}, [])
+    )
+    result.path.write_text("\n" + result.path.read_text())
+    (event,) = _replay(archive, tmp_path / "out")
+    assert event["raw_ref"]["locator"]["line"] == 2
+
+
+def test_failed_caption_retry_preserves_the_original_observation(
+    tmp_path: Path, archive: RecallPaths
+) -> None:
+    messages = _messages(tmp_path / "messages", ["AT_1"])
+    first = _capture(archive, messages, _bluebubbles({"AT_1": picture()}, []))
+    before = first.path.read_bytes()
+    _capture(archive, messages, _bluebubbles({"AT_1": b"broken"}, []), captioner=ollama([], []))
+    assert first.path.read_bytes() == before
+    _capture(
+        archive, messages, _bluebubbles({"AT_1": picture()}, []), captioner=ollama(["OK."], [])
+    )
+    (event,) = _replay(archive, tmp_path / "out")
+    assert event["text"].endswith("OK.")
+
+
 def test_failures_are_retried_and_finished_photos_are_not_fetched_again(
     tmp_path: Path, archive: RecallPaths
 ) -> None:
@@ -183,6 +207,13 @@ def test_a_dead_vision_server_is_asked_twice_at_most(tmp_path: Path, archive: Re
     )
     assert len(asked) == 2 and result.caption_error == "HTTP 500"
     assert result.counts["no_caption"] == 5
+
+
+@pytest.mark.parametrize("limits", [{"max_images": 0}, {"max_seconds": float("nan")}])
+def test_invalid_limits_never_open_an_attachment(tmp_path, archive, limits):
+    messages = _messages(tmp_path / "messages", ["AT_1"])
+    with pytest.raises(ValueError, match="positive"):
+        _capture(archive, messages, _bluebubbles({}, []), **limits)
 
 
 def test_limits_stickers_and_connection_errors(tmp_path: Path, archive: RecallPaths) -> None:
@@ -253,6 +284,13 @@ def test_captions_leave_out_what_a_photo_lacks() -> None:
     assert made.caption(image)["text"] == "Two adults by a lake. No dogs allowed."
     # Nothing else to say is still an answer, not a failing server.
     assert made.caption(image)["text"] == "There is no text."
+
+
+@pytest.mark.parametrize("answer", [None, [], {"error": "no answer"}])
+def test_malformed_caption_does_not_become_a_saved_description(answer):
+    captioner = ollama([answer], [])
+    assert captioner.caption(Image.new("RGB", (8, 8))) is None
+    assert captioner.error
 
 
 def test_evenly_and_shrink() -> None:

@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 import os
 import sqlite3
+from contextlib import closing
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
@@ -43,6 +44,7 @@ class GMessagesCaptureResult:
     path: Path | None
     cursor_before: int | None
     cursor_after: int | None
+    has_more: bool = False
 
 
 def default_store() -> Path:
@@ -73,19 +75,30 @@ def capture_gmessages(
 ) -> GMessagesCaptureResult:
     """Append messages whose gmcli row changed since the saved cursor.
 
-    The cursor is inclusive, so a row written in the same millisecond as the last
-    capture is seen again; repeated observations are allowed and the last one wins.
+    Resume a full page after its last (updated_at, message_id) pair. Once caught up,
+    reread the last millisecond to include late writes with the same timestamp.
     """
+    if limit < 1:
+        raise ValueError("Google Messages capture limit must be positive")
     paths.ensure_directories()
     saved = get_connector_cursor(paths, source=SOURCE, account=account, cursor_key=CURSOR_KEY)
-    before = int(saved.cursor_value) if saved else None
+    timestamp, paged, last_id = (saved.cursor_value if saved else "").partition(":")
+    before = int(timestamp) if saved else None
     received_at = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
-    with _connect(store / "gmcli.db") as connection:
+    with closing(_connect(store / "gmcli.db")) as connection:
+        connection.execute("BEGIN")
+        comparison = ">" if paged else ">="
         rows = connection.execute(
-            f"SELECT {', '.join(MESSAGE_COLUMNS)} FROM messages WHERE updated_at >= ? "
+            f"SELECT {', '.join(MESSAGE_COLUMNS)} FROM messages "
+            f"WHERE (updated_at, message_id) {comparison} (?, ?) "
             "ORDER BY updated_at, message_id LIMIT ?",
-            (before if before is not None else 0, limit),
+            (before or 0, last_id, limit + 1),
         ).fetchall()
+        if not rows:
+            return GMessagesCaptureResult(0, None, before, before)
+        more = len(rows) > limit
+        if more:
+            rows.pop()
         conversations = {
             row["conversation_id"]: row
             for row in connection.execute(
@@ -98,13 +111,12 @@ def capture_gmessages(
                 "SELECT participant_id, name, e164, formatted_number, is_me FROM contacts"
             )
         }
-    if not rows:
-        return GMessagesCaptureResult(0, None, before, before)
     records = []
     for row in rows:
         message = dict(row)
         conversation = conversations.get(message["conversation_id"])
         participants = _json_list(conversation["participants_json"]) if conversation else []
+        participants = [p for p in participants if isinstance(p, dict)]
         sender = next((p for p in participants if p.get("id") == message["sender_id"]), None)
         contact = contacts.get(message["sender_id"])
         if contact is not None:
@@ -133,8 +145,9 @@ def capture_gmessages(
         )
     path = paths.raw_capture_dir(SOURCE, local_date_for_timestamp(received_at)) / "messages.jsonl"
     write_jsonl(path, records, append=True, durable=True)
-    after = max(int(row["updated_at"]) for row in rows)
+    after = int(rows[-1]["updated_at"])
+    cursor = f"{after}:{rows[-1]['message_id']}" if more else str(after)
     set_connector_cursor(
-        paths, source=SOURCE, account=account, cursor_key=CURSOR_KEY, cursor_value=str(after)
+        paths, source=SOURCE, account=account, cursor_key=CURSOR_KEY, cursor_value=cursor
     )
-    return GMessagesCaptureResult(len(records), path, before, after)
+    return GMessagesCaptureResult(len(records), path, before, after, has_more=more)

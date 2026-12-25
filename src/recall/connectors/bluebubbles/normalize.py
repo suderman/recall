@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import hashlib
-import json
 import re
 from datetime import datetime, timezone
 from pathlib import Path
@@ -13,7 +12,7 @@ from recall.entities.enrich import enrich_events_with_people
 from recall.normalize.artifacts import NormalizedArtifact, RemoteLocator
 from recall.normalize.events import NormalizedEvent, RawReference
 from recall.normalize.reply_tags import automated_number, reply_tags
-from recall.storage.jsonl import write_artifact_metadata, write_normalized_events
+from recall.storage.jsonl import iter_jsonl, write_artifact_metadata, write_normalized_events
 from recall.storage.paths import RecallPaths
 
 # Webhooks that never bring a new message. A type missing here counts as unread, not quiet.
@@ -26,21 +25,6 @@ STATUS_EVENT_TYPES = {
     "updated-message",
 }
 URL_PATTERN = re.compile(r'https?://[^\s)>"]+')
-
-
-def _load_raw_events(path: Path) -> list[dict[str, Any]]:
-    rows: list[dict[str, Any]] = []
-    with path.open(encoding="utf-8") as handle:
-        for index, line in enumerate(handle, start=1):
-            if not line.strip():
-                continue
-            try:
-                row = json.loads(line)
-            except json.JSONDecodeError as exc:
-                raise ValueError(f"Invalid BlueBubbles raw JSON at {path}:{index}") from exc
-            row["_line_number"] = index
-            rows.append(row)
-    return rows
 
 
 def _millis_to_iso(value: int | float | str | None, fallback: str) -> str:
@@ -187,7 +171,7 @@ def _attachment_artifacts(
 def only_status_events(paths: RecallPaths, *, date: str) -> bool:
     """Whether DATE's capture holds no new message, only status webhooks."""
     _, events_path = raw_capture_paths(paths, date)
-    return all(row.get("event_type") in STATUS_EVENT_TYPES for row in _load_raw_events(events_path))
+    return all(row.get("event_type") in STATUS_EVENT_TYPES for _, row in iter_jsonl(events_path))
 
 
 def normalize_bluebubbles_day(paths: RecallPaths, *, date: str) -> tuple[Path, Path]:
@@ -196,26 +180,25 @@ def normalize_bluebubbles_day(paths: RecallPaths, *, date: str) -> tuple[Path, P
     if not events_path.exists():
         raise FileNotFoundError(f"Missing BlueBubbles raw capture for {date} in {raw_dir}")
 
-    rows = _load_raw_events(events_path)
+    raw_path = paths.relative_to_root(events_path)
     events: list[NormalizedEvent] = []
     artifacts: list[NormalizedArtifact] = []
 
-    for row in rows:
+    for number, row in iter_jsonl(events_path):
         if row.get("event_type") not in {"new-message", "historical-message"}:
             continue
 
         data = _message_data(row)
         conversation_id = _conversation_id(data)
         conversation_label = _conversation_label(data, conversation_id)
-        message_guid = str(data.get("guid") or f"line-{row['_line_number']}")
+        message_guid = str(data.get("guid") or f"line-{number}")
         timestamp = _millis_to_iso(data.get("dateCreated") or data.get("date"), row["received_at"])
         event_id = _event_id(str(row.get("account") or "personal"), conversation_id, message_guid)
-        raw_path = paths.relative_to_root(events_path)
         raw_ref = RawReference(
             source="bluebubbles",
             path=raw_path,
             locator={
-                "line": row["_line_number"],
+                "line": number,
                 "message_guid": message_guid,
             },
         )

@@ -103,6 +103,22 @@ def test_scopes_and_broad_candidates_are_explicit(tmp_path: Path) -> None:
         lookup.person(index)
 
 
+def test_lookup_normalizes_iso_dates_before_filtering_scope_and_events(tmp_path):
+    _, index = workspace(tmp_path)
+    packet = lookup.project(index, "Roof", first="20260330", last="20260330")
+    assert packet["indexed_sources"][0]["events_in_scope"] == 4
+    assert packet["recent"]
+    assert packet["scope"]["from"] == "2026-03-30"
+
+
+def test_unknown_identity_does_not_read_unrelated_messages(tmp_path, monkeypatch):
+    _, index = workspace(tmp_path)
+    monkeypatch.setattr(lookup, "search", lambda *_a, **_kw: pytest.fail("unscoped search"))
+    assert lookup.person(index, identity="missing")["candidates"] == []
+    with pytest.raises(ValueError, match="limit"):
+        lookup.person(index, identity="missing", limit=0)
+
+
 def test_project_has_literal_history_not_a_status_guess(tmp_path: Path) -> None:
     _, index = workspace(tmp_path)
     packet = lookup.project(index, "Roof project", limit=1)

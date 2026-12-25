@@ -1,20 +1,17 @@
 # Recall
 
-Recall is a local-first personal archive. It collects messages, email and calendar
-entries so I can search past events and turn saved evidence into readable daily
-journals.
-
-Raw evidence and daily normalized events are the archive. Journals and the
-search index are derived views, not substitutes for that evidence.
-Capture first, interpret later.
+Recall collects messages, email, calendar entries and photo metadata in a local
+archive. It builds a search index and cited daily journals from the raw captures
+and normalized events. Keep both when you back up the archive.
 
 ## What works
 
 | Source | Available input |
 | --- | --- |
 | Slack | Daily or incremental API capture; bounded date-range backfill |
-| Telegram | TDLib capture daemon; offline pending-queue drain |
-| BlueBubbles | Webhooks; bounded REST outage recovery; Messages history export/import |
+| Telegram | TDLib daemon, history capture and offline pending-queue drain |
+| BlueBubbles | Webhooks, REST outage recovery, Messages history export/import and optional photo captions |
+| Immich | Timeline photos and videos, metadata and optional local photo captions |
 | Google Messages | RCS and SMS from a local [gmcli](https://github.com/fdsouvenir/gmcli) archive (`recall capture gmessages`) |
 | Email | Local notmuch queries |
 | Calendar | Local khal queries |
@@ -118,7 +115,7 @@ or journal. See [replay](docs/usage.md#replay).
 
 ## Write a journal entry
 
-Journal generation uses the Pi SDK with a fixed single-request policy. Configure
+Journal generation sends one request per attempt through the Pi SDK. Configure
 `RECALL_NODE_EXECUTABLE` and `RECALL_PI_SDK` with absolute Node executable and SDK
 entry-module paths, or pass `--node-executable` and `--pi-sdk`. Generation
 enforces an input byte budget and sends evidence to the selected provider:
@@ -129,8 +126,10 @@ recall journal build --root /path/to/replay \
   --author "Your name" --select default --output /path/to/journal
 ```
 
-`--select default` fits each day into the budget without hand-picking events. It drops credential-like text, bulk and
-automated mail, then the largest emails, and lists every omission with its reason.
+`--select default` screens event text and metadata for likely credentials,
+filters mail and samples photos. To fit the budget it drops large emails first,
+then photos, then other events. Each omission has a recorded reason.
+The [selection rules](docs/usage.md#choosing-what-the-model-sees) can miss secrets.
 
 The runner saves immutable cited revisions, resumes unchanged days and refuses
 to overwrite edited entries. `journal prepare` and `journal inspect` need no model
@@ -143,11 +142,11 @@ request. See [journals](docs/usage.md#journals).
 1. Capture new Slack and Google Messages, and sync names from the address book.
 2. Replay local mail, calendar, Slack, any BlueBubbles spool, Telegram and Google
    Messages from the oldest journal day through today.
-3. Rebuild search over the archive and every `replays/*` root.
-4. Write a journal entry from mail, calendar, Slack, iMessage, Telegram and Google Messages, with
-   `--select default`, for each of the last seven days
-   (`RECALL_CATCHUP_DAYS`) that has none yet. A missed or failed night heals on the
-   next run. `recall-nightly DAY...` journals exactly those days instead.
+3. Capture and replay [photos](docs/usage.md#photos) when configured.
+4. Rebuild search over the archive and every `replays/*` root.
+5. Use `--select default` to write missing entries for the previous seven days
+   (`RECALL_CATCHUP_DAYS`). `recall-nightly DAY...` journals the listed days
+   in the order given.
 
 It expects the layout under `$XDG_DATA_HOME/recall`: `archive/`, an optional
 `bluebubbles/` receiver root, and `replays/`. Each run appends one line to

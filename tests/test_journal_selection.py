@@ -189,6 +189,54 @@ def test_credential_like_text_is_dropped_from_any_source(tmp_path):
     assert selected == [rows[0]["event_id"]]
 
 
+def test_screen_covers_nested_metadata_but_ignores_fields_that_stay_local(tmp_path):
+    paths = workspace(tmp_path / "inputs")
+    rows = read_jsonl(paths.normalized_event_path(DAY))
+    rows[0]["raw_fragment"] = {"headers": {"Subject": "Password: synthetic-password"}}
+    rows[1]["source_urls"] = ["https://example.test/?api_key=private-value"]
+    rows.append(_email("evt_subject", 9, []) | {"conversation_label": "api_key=synthetic-value"})
+    rows.append(_email("evt_pin", 10, []) | {"raw_fragment": {"passcode": 123456}})
+    write_jsonl(paths.normalized_event_path(DAY), rows)
+    directory = journal.prepare_journal(paths, day=DAY, author="Example", timezone_name=TZ)
+    selected, omitted = default_selection(directory, max_bytes=10**6)
+    assert selected == ["evt_break"]
+    assert omitted == dict.fromkeys(("evt_mail", "evt_subject", "evt_pin"), "credential_like")
+
+
+def test_budget_ranks_events_by_their_encoded_size_in_the_request(tmp_path):
+    paths = workspace(tmp_path / "inputs")
+    rows = [
+        _email("larger", 9, [], "🦫" * 100),
+        _email("smaller", 10, [], "x" * 200) | {"source_urls": ["x" * 2000]},
+    ]
+    write_jsonl(paths.normalized_event_path(DAY), rows)
+    directory = journal.prepare_journal(paths, day=DAY, author="Example", timezone_name=TZ)
+    _, summary = journal.model_input(directory, event_ids=["smaller"])
+    selected, omitted = default_selection(directory, max_bytes=summary["bytes"])
+    assert selected == ["smaller"]
+    assert omitted == {"larger": "over_budget"}
+
+
+def test_busy_day_finds_the_exact_budget_cut_in_few_measurements(tmp_path):
+    paths = workspace(tmp_path / "inputs")
+    rows = [_email(f"e{i:03}", 9, [], text="x" * (10 + i)) for i in range(160)]
+    write_jsonl(paths.normalized_event_path(DAY), rows)
+    directory = journal.prepare_journal(paths, day=DAY, author="Example", timezone_name=TZ)
+    wanted = [row["event_id"] for row in rows[:30]]
+    _, summary = journal.model_input(directory, event_ids=wanted)
+    calls = 0
+
+    def measure(content):
+        nonlocal calls
+        calls += 1
+        return len(content.encode())
+
+    selected, omitted = default_selection(directory, max_bytes=summary["bytes"], measure=measure)
+    assert selected == wanted
+    assert len(omitted) == 130
+    assert calls <= 10
+
+
 def _photo(number, *, source="immich", **fragment):
     asset = f"00000000-0000-4000-8000-{number:012d}"
     return {

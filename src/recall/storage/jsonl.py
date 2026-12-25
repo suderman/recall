@@ -65,18 +65,19 @@ def write_text_atomic(path: Path, content: str) -> None:
             temporary.unlink(missing_ok=True)
 
 
-def read_jsonl(path: Path) -> list[dict[str, Any]]:
-    records: list[dict[str, Any]] = []
-
+def iter_jsonl(path: Path) -> Iterator[tuple[int, dict[str, Any]]]:
+    """Yield physical line numbers for citations, including gaps between records."""
     with path.open(encoding="utf-8") as handle:
         for line_number, line in enumerate(handle, start=1):
             if line.strip():
                 try:
-                    records.append(json.loads(line))
+                    yield line_number, json.loads(line)
                 except json.JSONDecodeError as exc:
                     raise ValueError(f"Invalid JSONL at {path}:{line_number}") from exc
 
-    return records
+
+def read_jsonl(path: Path) -> list[dict[str, Any]]:
+    return [row for _, row in iter_jsonl(path)]
 
 
 @contextmanager

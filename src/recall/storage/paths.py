@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from datetime import date
 from pathlib import Path
 
 
@@ -78,6 +79,32 @@ class RecallPaths:
 
     def raw_capture_dir(self, source: str, date: str) -> Path:
         return self.raw / source / date
+
+    def raw_capture_dirs(self, source: str) -> list[Path]:
+        """All capture days, in order. Late arrivals can be far from their event day."""
+        directory = self.raw / source
+        if not directory.exists():
+            return []
+        days = []
+        for path in directory.iterdir():
+            try:
+                day = date.fromisoformat(path.name)
+            except ValueError:
+                continue
+            if day.isoformat() == path.name and path.is_dir():
+                days.append(path)
+        return sorted(days)
+
+    def raw_capture_files(self, source: str, filename: str) -> list[Path]:
+        return [path for day in self.raw_capture_dirs(source) if (path := day / filename).is_file()]
+
+    def raw_capture_signature(self, source: str, filename: str) -> tuple[tuple[str, int, int], ...]:
+        """Cache key for the latest observation across capture days."""
+        signature = []
+        for path in self.raw_capture_files(source, filename):
+            stat = path.stat()
+            signature.append((str(path), stat.st_size, stat.st_mtime_ns))
+        return tuple(signature)
 
     def raw_import_dir(self, source: str, import_id: str) -> Path:
         return self.raw / source / "imports" / import_id
