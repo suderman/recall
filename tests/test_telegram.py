@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import shutil
 import sqlite3
+import time
 from pathlib import Path
 
 import pytest
@@ -1058,3 +1059,105 @@ def test_tdlib_client_enriches_private_chat_participants(tmp_path) -> None:
 
     assert updates[0].payload["chat"]["participant_user_ids"] == [42, 99]
     assert sorted(user["id"] for user in updates[0].payload["users"]) == [42, 99]
+
+
+def _photo_update(tmp_path: Path, **message: object) -> dict:
+    return {
+        "@type": "updateNewMessage",
+        "message": {
+            "id": 9104,
+            "chat_id": 1001,
+            "date": int(time.time()),
+            "sender_id": {"@type": "messageSenderUser", "user_id": 42},
+            "content": {
+                "@type": "messagePhoto",
+                "photo": {
+                    "sizes": [
+                        {"photo": {"id": 5, "expected_size": 10}, "width": 9, "height": 9},
+                        {"photo": {"id": 6, "expected_size": 900}, "width": 99, "height": 99},
+                    ]
+                },
+            },
+            **message,
+        },
+    }
+
+
+def _photo_client(tmp_path: Path, updates: list[dict], answer: dict, chat: dict | None = None):
+    ready = {
+        "@type": "updateAuthorizationState",
+        "authorization_state": {"@type": "authorizationStateReady"},
+    }
+    transport = FakeTdlibTransport(
+        [ready, *updates],
+        request_responses={
+            ("getChat", 1001): {"id": 1001, "title": "Ariel", **(chat or {})},
+            ("getUser", 42): {"id": 42, "first_name": "Ariel"},
+            ("downloadFile", 0): answer,
+        },
+    )
+    client = TdlibTelegramClient(
+        transport=transport,
+        settings=_tdlib_settings(tmp_path),
+        auth_timeout_seconds=1.0,
+        receive_timeout_seconds=0.01,
+        photo_spool=tmp_path / "spool",
+    )
+    return client, transport
+
+
+def _downloads(transport: FakeTdlibTransport) -> list[int]:
+    return [query["file_id"] for query in transport.sent if query["@type"] == "downloadFile"]
+
+
+def _downloaded(tmp_path: Path, name: str = "tdlib/files/photos/6.jpg") -> dict:
+    path = tmp_path / name
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(b"pixels")
+    return {"@type": "file", "local": {"path": str(path), "is_downloading_completed": True}}
+
+
+def test_a_new_telegram_photo_is_left_in_the_private_spool(tmp_path) -> None:
+    client, transport = _photo_client(tmp_path, [_photo_update(tmp_path)], _downloaded(tmp_path))
+    assert len(client.get_updates(limit=1)) == 1
+    assert _downloads(transport) == [6]
+    (held,) = (tmp_path / "spool").iterdir()
+    assert held.name == "1001_9104" and held.read_bytes() == b"pixels"
+    assert held.stat().st_mode & 0o777 == 0o600
+    assert (tmp_path / "spool").stat().st_mode & 0o777 == 0o700
+    assert transport.sent[-1] == {"@type": "deleteFile", "file_id": 6}
+
+
+def test_photos_that_are_not_to_be_kept_are_never_fetched(tmp_path) -> None:
+    content = _photo_update(tmp_path)["message"]["content"]
+    for number, (message, chat) in enumerate(
+        [
+            ({"date": int(time.time()) - 3 * 86400}, {}),
+            ({"content": {**content, "is_secret": True}}, {}),
+            ({"self_destruct_type": {"@type": "messageSelfDestructTypeTimer"}}, {}),
+            ({"can_be_saved": False}, {}),
+            ({}, {"has_protected_content": True}),
+            ({}, {"type": {"@type": "chatTypeSupergroup", "is_channel": True}}),
+            ({"content": {"@type": "messageText", "text": {"text": "hello"}}}, {}),
+        ]
+    ):
+        root = tmp_path / str(number)
+        update = _photo_update(root, **message)
+        client, transport = _photo_client(root, [update], _downloaded(root), chat)
+        assert len(client.get_updates(limit=1)) == 1
+        assert _downloads(transport) == [], (message, chat)
+
+
+def test_a_photo_that_cannot_be_fetched_never_stops_the_messages(tmp_path) -> None:
+    error = {"@type": "error", "code": 400, "message": "File not found"}
+    client, transport = _photo_client(tmp_path, [_photo_update(tmp_path)], error)
+    assert len(client.get_updates(limit=1)) == 1
+    for _ in range(4):
+        client.get_updates(limit=1)
+    assert _downloads(transport) == [6, 6, 6]
+    assert not (tmp_path / "spool").exists()
+
+    elsewhere = _downloaded(tmp_path, "elsewhere/6.jpg")
+    client, transport = _photo_client(tmp_path / "b", [_photo_update(tmp_path)], elsewhere)
+    assert len(client.get_updates(limit=1)) == 1
+    assert not (tmp_path / "b" / "spool").exists()

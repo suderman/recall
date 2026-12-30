@@ -12,6 +12,7 @@ import re
 from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
+from datetime import datetime, timedelta
 from typing import Any
 from urllib.parse import urlsplit
 
@@ -211,6 +212,51 @@ class ImmichClient:
             and not item.get("isTrashed")
         ]
         return found[0] if len(found) == 1 else None
+
+    def find_taken(
+        self, version: ServerVersion, image: dict[str, Any], owner_id: str
+    ) -> dict[str, Any] | None:
+        """The one library photo IMAGE is a copy of, by when and with what it was taken.
+
+        A phone can strip the location from a photo it shares, so its checksum matches
+        nothing while its second, camera and byte count still do. A copy saved again keeps
+        only its pixel size. Two that fit equally well are no answer.
+        """
+        if not image.get("local_time") or not image.get("camera"):
+            return None
+        taken = datetime.fromisoformat(image["local_time"])
+        first = last = taken
+        if offset := image.get("offset"):
+            first = last = taken - datetime.strptime(offset, "%z").utcoffset()
+        else:
+            first, last = taken - timedelta(hours=14), taken + timedelta(hours=14)
+        found = []
+        for items, _ in self.search_taken(
+            version,
+            taken_from=f"{first.isoformat()}.000Z",
+            taken_before=f"{(last + timedelta(seconds=1)).isoformat()}.000Z",
+        ):
+            for item in items:
+                exif = item.get("exifInfo") or {}
+                if (
+                    item.get("type") == "IMAGE"
+                    and str(item.get("localDateTime") or "")[:19] == image["local_time"]
+                    and blank(exif.get("model")) == image["camera"]
+                    and blank(item.get("ownerId")) == owner_id
+                    and blank(item.get("id"))
+                    and not item.get("isTrashed")
+                ):
+                    found.append((item, exif))
+        same = [item for item, exif in found if exif.get("fileSizeInByte") == image["bytes"]]
+        if not same:
+            pixels = sorted((image["width"], image["height"]))
+            same = [
+                item
+                for item, exif in found
+                if sorted((exif.get("exifImageWidth") or 0, exif.get("exifImageHeight") or 0))
+                == pixels
+            ]
+        return same[0] if len(same) == 1 else None
 
     def search_taken(
         self,

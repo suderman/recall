@@ -6,6 +6,7 @@ import base64
 import hashlib
 import io
 import json
+import os
 from pathlib import Path
 from typing import Any
 
@@ -19,6 +20,7 @@ from recall.connectors.immich.client import ImmichClient
 from recall.connectors.message_photos.capture import capture_message_photos
 from recall.photos.caption import PROMPT, evenly, shrink
 from recall.photos.places import place_name
+from recall.photos.spool import spooled_photo, telegram_spool
 from recall.storage.jsonl import read_jsonl, write_jsonl
 from recall.storage.paths import RecallPaths
 
@@ -327,3 +329,171 @@ def test_place_name_reports_the_city_not_the_neighbourhood(tmp_path: Path) -> No
     assert place_name(20.742, -156.441, where) == "Beachton, Alberta, Canada"
     assert place_name(30.0, -150.0, where) is None
     assert place_name(0, 0, where) is None and place_name(51.05, -114.08) is None
+
+
+def _library_of(assets: list[dict[str, Any]], searches: list[dict[str, Any]]) -> ImmichClient:
+    """A library that answers a checksum or a time search as Immich 4 does."""
+    fake = FakeImmich("4.0.0")
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        if not request.url.path.endswith("/metadata"):
+            return fake.handle(request)
+        wanted = json.loads(request.content)["filter"]
+        searches.append(wanted)
+        if "checksum" in wanted:
+            items = [a for a in assets if a["checksum"] == wanted["checksum"]["eq"]]
+        else:
+            between = wanted["takenAt"]
+            items = [a for a in assets if between["gte"] <= a["fileCreatedAt"] < between["lt"]]
+        return httpx.Response(200, json={"assets": {"items": items, "nextCursor": None}})
+
+    return ImmichClient(
+        "https://photos.example.test",
+        "k",
+        client=httpx.Client(transport=httpx.MockTransport(handle)),
+    )
+
+
+def _original(size: int, **changes: Any) -> dict[str, Any]:
+    """The library's own copy of `_gps_jpeg`, whose bytes are no longer the message's."""
+    exif = {"model": "iPhone 13", "fileSizeInByte": size}
+    exif |= {"exifImageWidth": 80, "exifImageHeight": 60} | changes.pop("exif", {})
+    return {
+        "id": "11111111-1111-4111-8111-111111111111",
+        "ownerId": OWNER,
+        "type": "IMAGE",
+        "checksum": "another",
+        "fileCreatedAt": "2026-12-11T19:24:00.512Z",
+        "localDateTime": "2026-12-11T09:24:00.512Z",
+        "exifInfo": exif,
+        "people": [{"id": AVERY, "name": "Avery Example", "isHidden": False}],
+        **changes,
+    }
+
+
+OTHER = "22222222-2222-4222-8222-222222222222"
+
+
+@pytest.mark.parametrize(
+    ("assets", "named"),
+    [
+        (lambda n: [_original(n)], True),
+        # Saved again: other bytes, the same pixels.
+        (lambda n: [_original(n + 9, exif={"exifImageWidth": 60, "exifImageHeight": 80})], True),
+        # Two in one second, and only one has its size.
+        (lambda n: [_original(n), _original(n + 9, id=OTHER, people=[])], True),
+        (lambda n: [_original(n), _original(n, id=OTHER)], False),
+        (lambda n: [_original(n + 9), _original(n + 8, id=OTHER)], False),
+        (lambda n: [_original(n + 9, exif={"exifImageWidth": 81})], False),
+        (lambda n: [_original(n, exif={"model": "Pixel 9"})], False),
+        (lambda n: [_original(n, localDateTime="2026-12-11T09:24:01.000Z")], False),
+        (lambda n: [_original(n, ownerId="someone-else")], False),
+        (lambda n: [_original(n, isTrashed=True)], False),
+    ],
+)
+def test_a_copy_without_its_location_is_known_by_when_and_with_what_it_was_taken(
+    tmp_path: Path, archive: RecallPaths, assets: Any, named: bool
+) -> None:
+    data = _gps_jpeg()
+    searches: list[dict[str, Any]] = []
+    _capture(
+        archive,
+        _messages(tmp_path / "messages", ["AT_1"]),
+        _bluebubbles({"AT_1": data}, []),
+        captioner=ollama(["A lake."], []),
+        immich=_library_of(assets(len(data)), searches),
+    )
+    assert searches[1]["takenAt"] == {
+        "gte": "2026-12-11T19:24:00.000Z",
+        "lt": "2026-12-11T19:24:01.000Z",
+    }
+    (event,) = _replay(archive, tmp_path / "out")
+    assert ("Avery Example" in event["text"]) is named
+
+
+def test_a_photo_is_looked_up_again_until_it_has_names(
+    tmp_path: Path, archive: RecallPaths
+) -> None:
+    data, seen = _gps_jpeg(), []
+    messages = _messages(tmp_path / "messages", ["AT_1"])
+
+    def run(assets: list[dict[str, Any]], searches: list[dict[str, Any]]) -> dict[str, int]:
+        client = _bluebubbles({"AT_1": data}, seen)
+        captions = ollama(["A lake."], [])
+        library = _library_of(assets, searches)
+        return dict(_capture(archive, messages, client, captioner=captions, immich=library).counts)
+
+    assert run([], []) == {"captioned": 1}
+    assert run([], []) == {"done": 1}
+    # Uploaded since, but nobody is named in it yet.
+    assert run([_original(len(data), people=[])], []) == {"done": 1, "found_in_library": 1}
+    assert run([_original(len(data), people=[])], []) == {"done": 1}
+    assert run([_original(len(data))], []) == {"done": 1, "found_in_library": 1}
+    searches: list[dict[str, Any]] = []
+    assert run([_original(len(data))], searches) == {"done": 1} and searches == []
+    assert seen == ["AT_1"]
+    (event,) = _replay(archive, tmp_path / "out")
+    assert "Avery Example" in event["text"] and "A lake." in event["text"]
+
+
+def _telegram(root: Path, ids: list[int]) -> RecallPaths:
+    paths = RecallPaths.from_root(root)
+    paths.ensure_directories()
+    events = [
+        {
+            "event_id": f"evt_t{i}",
+            "source": "telegram",
+            "account": "personal",
+            "timestamp": "2026-12-11T19:25:23Z",
+            "conversation_id": "-100",
+            "conversation_label": "Example Family",
+            "sender_identity_id": "ident_sender",
+            "tags": ["message", "telegram", "group", "photo"],
+        }
+        for i in ids
+    ]
+    artifacts = [
+        {
+            "artifact_id": f"artifact_t{i}",
+            "event_ids": [f"evt_t{i}"],
+            "kind": "photo",
+            "mime_type": None,
+            "source_object_id": str(i),
+            "raw_ref": {"locator": {"message_id": i}},
+        }
+        for i in ids
+    ]
+    write_jsonl(paths.normalized_event_path(DAY), events)
+    write_jsonl(paths.artifact_metadata_path("telegram", DAY), artifacts)
+    return paths
+
+
+def test_a_telegram_photo_is_deleted_only_once_it_is_described(
+    tmp_path: Path, archive: RecallPaths
+) -> None:
+    spool = telegram_spool(archive)
+    spool.mkdir(parents=True)
+    held, bad, old = (spooled_photo(spool, -100, i) for i in (1, 2, 9))
+    held.write_bytes(picture())
+    bad.write_bytes(b"not a photo")
+    old.write_bytes(picture())
+    os.utime(old, (0, 0))
+    messages = _messages(tmp_path / "messages", [])
+    telegram = _telegram(tmp_path / "telegram", [1, 2, 3])
+
+    def run(answers: list[Any]) -> dict[str, int]:
+        client = _bluebubbles({}, [])
+        captioner = ollama(answers, [])
+        result = _capture(archive, messages, client, captioner=captioner, telegram=telegram)
+        return dict(result.counts)
+
+    assert run([None]) == {"no_caption": 1, "unreadable": 1}
+    assert held.exists() and not bad.exists() and not old.exists()
+    assert run(["Two children on a sled."]) == {"captioned": 1, "done": 1}
+    assert list(spool.iterdir()) == []
+    assert run([]) == {"done": 2}
+    (event,) = _replay(archive, tmp_path / "out")
+    assert event["raw_fragment"]["parent_event_id"] == "evt_t1"
+    assert event["text"] == (
+        "Photo sent in Example Family. Shows (described by a local model): Two children on a sled."
+    )

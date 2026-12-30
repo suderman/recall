@@ -1,8 +1,11 @@
-"""Describe the photos in recent BlueBubbles messages. No image is ever written to disk.
+"""Describe the photos in recent BlueBubbles and Telegram messages.
 
-Reads the normalized BlueBubbles replay for its attachments, fetches each original into
-memory, and keeps its capture time, city, checksum and a local model's caption. A photo
-that is also in the author's Immich library gains the people named there.
+Reads the normalized replays for their attachments and keeps each photo's capture time,
+city, checksum and a local model's caption. BlueBubbles originals are fetched into memory
+and never written to disk. Telegram photos come from the running capture, the only process
+that may use its session: it leaves each in a private spool, deleted here once described.
+A photo that is also in the author's Immich library gains the people named there, on a
+later run too, since a phone may upload it or a person be named only afterwards.
 """
 
 from __future__ import annotations
@@ -17,6 +20,7 @@ from collections import Counter
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
+from itertools import product
 from pathlib import Path
 from typing import Any
 from urllib.parse import quote
@@ -28,13 +32,13 @@ from recall.connectors.immich.client import ImmichClient, ImmichError, blank
 from recall.normalize.time import local_date_for_timestamp
 from recall.photos.caption import Captioner
 from recall.photos.places import place_name
+from recall.photos.spool import MAX_BYTES, SPOOL_DAYS, spooled_photo, telegram_spool
 from recall.storage.jsonl import iter_jsonl, read_jsonl, write_jsonl
 from recall.storage.paths import RecallPaths
 
 SOURCE = "message-photo"
 FILENAME = "photos.jsonl"
 TYPES = {"image/jpeg", "image/png", "image/webp", "image/heic", "image/heif"}
-MAX_BYTES = 25 * 1024 * 1024
 
 
 @dataclass(slots=True)
@@ -87,9 +91,14 @@ def exif_facts(image: Image.Image) -> dict[str, str | None]:
     }
 
 
-def _library(client: ImmichClient, version: Any, owner: str, data: bytes) -> dict | None:
-    checksum = base64.b64encode(hashlib.sha1(data).digest()).decode()
-    asset = client.find_original(version, checksum, owner)
+def _library(
+    client: ImmichClient, version: Any, owner: str, image: dict[str, Any], data: bytes | None
+) -> dict | None:
+    asset = None
+    if data is not None:
+        checksum = base64.b64encode(hashlib.sha1(data).digest()).decode()
+        asset = client.find_original(version, checksum, owner)
+    asset = asset or client.find_taken(version, image, owner)
     if asset is None:
         return None
     people = [p for p in asset.get("people") or [] if isinstance(p, dict) and not p.get("isHidden")]
@@ -109,6 +118,7 @@ def capture_message_photos(
     days: list[str],
     captioner: Captioner | None = None,
     immich: ImmichClient | None = None,
+    telegram: RecallPaths | None = None,
     max_images: int = 200,
     max_seconds: float = 600.0,
     now: Callable[[], datetime] = lambda: datetime.now(timezone.utc),
@@ -116,7 +126,8 @@ def capture_message_photos(
     """Append a record per newly described photo on DAYS, newest day first.
 
     A failed fetch is not recorded, so it is tried again while its day is in range. A
-    photo without a caption is fetched again only when a captioner can now describe it.
+    photo without a caption is fetched again only when a captioner can now describe it. One
+    without names is looked up in the library again, from what was saved of it.
     """
     if max_images < 1 or not math.isfinite(max_seconds) or max_seconds <= 0:
         raise ValueError("Limits must be positive")
@@ -136,23 +147,57 @@ def capture_message_photos(
             owner = immich.owner_id()
         except ImmichError as exc:
             result.library_error = str(exc)
+
+    def library(image: dict[str, Any], data: bytes | None = None) -> dict | None:
+        if immich is None or owner is None or result.library_error is not None:
+            return None
+        try:
+            return _library(immich, version, owner, image, data)
+        except ImmichError as exc:
+            result.library_error = str(exc)
+            return None
+
+    spool = telegram_spool(paths)
+    for path in spool.glob("*"):
+        if path.stat().st_mtime < time.time() - SPOOL_DAYS * 86400:
+            path.unlink()
+    described: list[Path] = []
+    replays = [("bluebubbles", messages)] + ([("telegram", telegram)] if telegram else [])
     records = []
     fetched = 0
-    for day in sorted(days, reverse=True):
-        event_path = messages.normalized_event_path(day)
-        artifact_path = messages.artifact_metadata_path("bluebubbles", day)
+    for day, (source, replay) in product(sorted(days, reverse=True), replays):
+        event_path = replay.normalized_event_path(day)
+        artifact_path = replay.artifact_metadata_path(source, day)
         if not event_path.exists() or not artifact_path.exists():
             continue
-        events = {
-            row["event_id"]: row for row in read_jsonl(event_path) if row["source"] == "bluebubbles"
-        }
+        events = {row["event_id"]: row for row in read_jsonl(event_path) if row["source"] == source}
         for artifact in read_jsonl(artifact_path):
             event = next((events[i] for i in artifact["event_ids"] if i in events), None)
-            if artifact["mime_type"] not in TYPES or event is None:
+            if event is None:
                 continue
             before = saved.get(artifact["artifact_id"])
+            held = None
+            if source == "telegram":
+                if artifact["kind"] != "photo":
+                    continue
+                held = spooled_photo(
+                    spool, event["conversation_id"], artifact["raw_ref"]["locator"]["message_id"]
+                )
+            elif artifact["mime_type"] not in TYPES:
+                continue
             if before and (before["status"] != "ok" or before["caption"]):
                 result.counts["done"] += 1
+                if held is not None:
+                    described.append(held)
+                known = before.get("library") or {}
+                if before["status"] == "ok" and not known.get("people"):
+                    now_known = library(before["image"])
+                    if now_known and now_known != known:
+                        result.counts["found_in_library"] += 1
+                        records.append({**before, "received_at": received_at, "library": now_known})
+                continue
+            if held is not None and not held.exists():
+                # It came before the capture kept photos, or was not to be kept.
                 continue
             if before and (captioner is None or not captioner.available):
                 result.counts["waiting"] += 1
@@ -165,7 +210,7 @@ def capture_message_photos(
                 "account": event.get("account") or "personal",
                 "received_at": received_at,
                 "parent": {
-                    "source": "bluebubbles",
+                    "source": source,
                     "event_id": event["event_id"],
                     "artifact_id": artifact["artifact_id"],
                     "timestamp": event["timestamp"],
@@ -182,8 +227,13 @@ def capture_message_photos(
             }
             fetched += 1
             try:
-                data = fetch_attachment(client, server_url, password, artifact["source_object_id"])
-            except ValueError as exc:
+                if held is not None:
+                    data = held.read_bytes()
+                else:
+                    data = fetch_attachment(
+                        client, server_url, password, artifact["source_object_id"]
+                    )
+            except (OSError, ValueError) as exc:
                 result.counts["too_large" if str(exc) == "too large" else "fetch_failed"] += 1
                 if not before and str(exc) == "too large":
                     records.append({**record, "status": "skipped", "error": "too large"})
@@ -205,17 +255,17 @@ def capture_message_photos(
                 # A bad retry must not supersede an earlier, readable observation.
                 if not before:
                     records.append({**record, "status": "skipped", "error": "unreadable image"})
+                if held is not None:
+                    described.append(held)
                 continue
-            if immich is not None and owner is not None and result.library_error is None:
-                try:
-                    record["library"] = _library(immich, version, owner, data)
-                except ImmichError as exc:
-                    result.library_error = str(exc)
+            record["library"] = library(record["image"], data)
             if before and not record["caption"]:
                 result.counts["waiting"] += 1
                 continue
             result.counts["captioned" if record["caption"] else "no_caption"] += 1
             records.append(record)
+            if held is not None and record["caption"]:
+                described.append(held)
         if result.truncated:
             break
     if captioner is not None:
@@ -223,5 +273,8 @@ def capture_message_photos(
     # Created even when empty, so a day without photos is not a missed day.
     path = paths.raw_capture_dir(SOURCE, local_date_for_timestamp(received_at)) / FILENAME
     write_jsonl(path, records, append=True, durable=True)
+    # Only once what they show is safely saved.
+    for photo in described:
+        photo.unlink(missing_ok=True)
     result.path = path
     return result

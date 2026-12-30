@@ -8,7 +8,7 @@ from pathlib import Path
 SCRIPT = Path(__file__).resolve().parents[1] / "examples" / "refresh.sh"
 
 
-def _refresh(tmp_path, *, hold_lock=False, failing=""):
+def _refresh(tmp_path, *, hold_lock=False, failing="", vision=False):
     home = tmp_path / "recall"
     (home / "archive/config/sources").mkdir(parents=True)
     (home / "archive/config/sources/slack.toml").write_text("")
@@ -16,6 +16,10 @@ def _refresh(tmp_path, *, hold_lock=False, failing=""):
     (home / "gmessages").mkdir()
     (home / "gmessages/gmcli.db").write_text("")
     (home / "bluebubbles/data").mkdir(parents=True)
+    if vision:
+        (home / "archive/.env").write_text("RECALL_VISION_URL=http://desktop:11434\n")
+        for name in ("bluebubbles", "telegram"):
+            (home / "replays" / name / "data").mkdir(parents=True)
     binary = tmp_path / "bin"
     binary.mkdir()
     stub = binary / "recall"
@@ -85,3 +89,13 @@ def test_refresh_keeps_going_after_a_failure_and_reports_it(tmp_path):
     assert result.returncode == 1
     assert "Slack capture failed" in result.stderr
     assert any("--source bluebubbles" in line for line in lines)
+
+
+def test_refresh_describes_new_message_photos_and_forgives_a_failure(tmp_path):
+    result, lines = _refresh(tmp_path, vision=True)
+    assert result.returncode == 0, result.stderr
+    assert "capture message-photos" in lines[-2] and "--telegram" in lines[-2]
+    assert "/replays/photos " in lines[-1] and lines[-1].endswith("--source message-photo")
+    (tmp_path / "again").mkdir()
+    result, _ = _refresh(tmp_path / "again", vision=True, failing="message-photos")
+    assert result.returncode == 0 and "message photo capture failed" in result.stderr

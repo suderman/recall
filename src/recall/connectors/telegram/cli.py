@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import os
 import time
 from dataclasses import replace
 from pathlib import Path
@@ -24,6 +25,7 @@ from recall.connectors.telegram.tdlib import (
     TdlibTelegramClient,
     build_tdlib_auth_settings,
 )
+from recall.photos.spool import telegram_spool
 from recall.storage.paths import RecallPaths
 from recall.storage.state import get_connector_cursor, list_connector_cursors
 
@@ -127,6 +129,8 @@ def run_telegram_tdlib_daemon(
         transport=transport,
         settings=settings,
         receive_timeout_seconds=poll_seconds,
+        # Kept only where something will describe them.
+        photo_spool=telegram_spool(paths) if os.getenv("RECALL_VISION_URL", "").strip() else None,
     )
 
     typer.echo("mode=tdlib-daemon")

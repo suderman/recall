@@ -10,7 +10,7 @@
 #
 # Photos are optional and never fail the run; nightly.log says how they went. An
 # IMMICH_API_KEY in archive/.env adds your own library, and RECALL_VISION_URL there
-# adds descriptions and the photos in BlueBubbles messages.
+# adds descriptions and the photos in BlueBubbles and Telegram messages.
 #
 # With no arguments it journals each of the last RECALL_CATCHUP_DAYS days (default 7)
 # that has no entry yet, so a missed or failed night heals on the next run. Pass
@@ -147,7 +147,11 @@ fi
 if configured RECALL_VISION_URL && [[ -d $home/replays/bluebubbles/data ]]; then
   [[ $photos == failed ]] || photos=ok
   photo_sources+=(--source message-photo)
+  telegram_photos=()
+  [[ ! -d $home/replays/telegram/data ]] ||
+    telegram_photos=(--telegram "$home/replays/telegram")
   recall capture message-photos --root "$archive" --messages "$home/replays/bluebubbles" \
+    "${telegram_photos[@]}" \
     --bluebubbles-root "$home/bluebubbles" --from "$photo_first" --to "$today" ||
     photo_failed "message photo capture"
 fi

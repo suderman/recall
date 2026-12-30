@@ -241,7 +241,7 @@ def _event_id(account: str, chat_id: int | str, message_id: int | str) -> str:
     return f"evt_{hashlib.sha256(payload).hexdigest()[:20]}"
 
 
-def _best_photo_file(photo: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any]] | None:
+def best_photo_file(photo: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any]] | None:
     sizes = photo.get("sizes")
     if not isinstance(sizes, list):
         return None
@@ -273,7 +273,7 @@ def _file_details(content: dict[str, Any]) -> tuple[str, dict[str, Any], dict[st
         photo = content.get("photo") or {}
         if not isinstance(photo, dict):
             return None
-        best = _best_photo_file(photo)
+        best = best_photo_file(photo)
         if best is not None:
             file_object, size = best
             metadata = {

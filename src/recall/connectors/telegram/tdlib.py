@@ -20,11 +20,18 @@ from recall.connectors.telegram.config import (
     read_config_env,
     resolve_tdlib_state_dir,
 )
+from recall.connectors.telegram.normalize import best_photo_file
 from recall.connectors.telegram.pending import PendingUpdates
+from recall.photos.spool import MAX_BYTES, spooled_photo
 from recall.storage.paths import RecallPaths
 
 AUTH_TIMEOUT_SECONDS = 30.0
 DEFAULT_RECEIVE_TIMEOUT_SECONDS = 1.0
+# New photos left for a description: how old at most, and how much time they may take.
+PHOTO_MAX_AGE = 2 * 86400
+PHOTOS_PER_CYCLE = 10
+PHOTO_TIMEOUT_SECONDS = 15.0
+PHOTO_TRIES = 3
 FLOOD_WAIT_PATTERN = re.compile(r"(?:FLOOD_WAIT_|retry after\s+)(\d+)", re.IGNORECASE)
 
 
@@ -178,8 +185,12 @@ class TdlibTelegramClient(TelegramCaptureClient):
         prompt_callback: Callable[[str, bool], str] | None = None,
         is_interactive: bool | None = None,
         sleep_fn: Callable[[float], None] = time.sleep,
+        photo_spool: Path | None = None,
     ) -> None:
         self._transport = transport
+        self._photo_spool = photo_spool
+        # Photos to leave in the spool, and how often each was tried.
+        self._photos: deque[tuple[Path, int, int]] = deque()
         self._settings = settings
         self._auth_timeout_seconds = auth_timeout_seconds
         self._receive_timeout_seconds = receive_timeout_seconds
@@ -245,10 +256,71 @@ class TdlibTelegramClient(TelegramCaptureClient):
                 payload = self._enrich_update(update.payload)
                 self._pending.complete(receipt_id, payload)
                 update = replace(update, payload=payload)
+                self._note_photo(payload)
             self._pending_updates.popleft()
             updates.append(update)
 
+        self._save_photos()
         return updates
+
+    def _note_photo(self, payload: dict[str, Any]) -> None:
+        """Remember a new photo that may be kept for a while, to be described."""
+        message, chat = payload.get("message"), payload.get("chat") or {}
+        if self._photo_spool is None or not isinstance(message, dict):
+            return
+        content = message.get("content") or {}
+        if (
+            payload.get("@type") != "updateNewMessage"
+            or content.get("@type") != "messagePhoto"
+            or content.get("is_secret")
+            or message.get("self_destruct_type")
+            or message.get("can_be_saved") is False
+            or (chat.get("type") or {}).get("is_channel")
+            or chat.get("has_protected_content")
+            or time.time() - int(message.get("date") or 0) > PHOTO_MAX_AGE
+        ):
+            return
+        best = best_photo_file(content.get("photo") or {})
+        if best is None or int(best[0].get("expected_size") or 0) > MAX_BYTES:
+            return
+        path = spooled_photo(self._photo_spool, message["chat_id"], message["id"])
+        self._photos.append((path, int(best[0]["id"]), 0))
+
+    def _save_photos(self) -> None:
+        """Leave a few photos in the spool. Never lets one stop the capture of messages."""
+        for _ in range(min(len(self._photos), PHOTOS_PER_CYCLE)):
+            path, file_id, tried = self._photos.popleft()
+            try:
+                answer = self._request(
+                    {
+                        "@type": "downloadFile",
+                        "file_id": file_id,
+                        "priority": 1,
+                        "offset": 0,
+                        "limit": 0,
+                        "synchronous": True,
+                    },
+                    timeout_seconds=PHOTO_TIMEOUT_SECONDS,
+                )
+                local = (answer or {}).get("local") or {}
+                if not local.get("is_downloading_completed"):
+                    if tried + 1 < PHOTO_TRIES:
+                        self._photos.append((path, file_id, tried + 1))
+                    continue
+                source = Path(local["path"]).resolve()
+                if not source.is_relative_to(self._settings.files_directory.resolve()):
+                    continue
+                path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+                part = path.with_suffix(".part")
+                with os.fdopen(
+                    os.open(part, os.O_CREAT | os.O_WRONLY | os.O_TRUNC, 0o600), "wb"
+                ) as out:
+                    out.write(source.read_bytes())
+                part.replace(path)
+                # TDLib fetches it again if it is ever asked for.
+                self._transport.send({"@type": "deleteFile", "file_id": file_id})
+            except (OSError, KeyError):
+                continue
 
     def _request(self, query: dict[str, Any], *, timeout_seconds: float) -> dict[str, Any] | None:
         extra = f"request-{uuid4().hex}"

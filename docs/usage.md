@@ -224,7 +224,7 @@ millisecond on the next run to catch late writes.
 
 ### Photos
 
-Recall reads your own photos from Immich and the photos in BlueBubbles messages.
+Recall reads your own photos from Immich and the photos in BlueBubbles and Telegram messages.
 The photo capture commands save metadata and descriptions only. Set these in
 the root's `.env`:
 
@@ -239,7 +239,8 @@ the root's `.env`:
 ```bash
 recall capture immich --root /path/to/root --from 2026-12-09 --to 2026-12-11
 recall capture message-photos --root /path/to/root --from 2026-12-09 --to 2026-12-11 \
-  --messages /path/to/replays/bluebubbles --bluebubbles-root /path/to/bluebubbles
+  --messages /path/to/replays/bluebubbles --bluebubbles-root /path/to/bluebubbles \
+  --telegram /path/to/replays/telegram
 recall rebuild --root /path/to/root --output-root /path/to/replays/photos \
   --from 2026-12-09 --to 2026-12-11 --timezone America/Edmonton \
   --source immich --source message-photo
@@ -250,11 +251,22 @@ assets and 10 minutes a run, on Immich 3.x and 4.x. Up to 40 photos a day are
 described; videos are not. Message capture reads JPEG, PNG and WebP attachments up
 to 25 MB, at most 200 images and 10 minutes a run. Both skip what they already have.
 
+A message photo gets the names Immich has for the same photo in your own library: found
+by its checksum or, since a phone can strip the location from a photo it shares, by the
+second, camera and size it was taken with. One without names is looked up again on later
+runs. Nothing is uploaded to Immich, so a photo that is not in your library has a
+description and no names.
+
+Only the running Telegram capture may use its session, so with `RECALL_VISION_URL` set it
+leaves each new photo in `data/spool/telegram-photos` (owner only), and message capture
+deletes it once described, or after 7 days. Photos from channels, protected chats and
+view-once messages are not kept.
+
 Coordinates name the city from an offline GeoNames list (`RECALL_PLACES_DIR`, set by
 the Nix package) and are never saved. Immich people become identities of their own,
 never linked to Recall people unless you link them in `manual.toml`.
 
-The nightly captures both from `RECALL_CATCHUP_DAYS` days ago through today
+`recall-refresh` describes new message photos through the day. The nightly captures both from `RECALL_CATCHUP_DAYS` days ago through today
 when configured in `archive/.env`. The journal model gets the times, cities,
 names and descriptions, never a photo. A photo failure never fails the nightly;
 `nightly.log` records `photos=ok`, `failed` or `off`.

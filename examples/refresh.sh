@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Quick Recall refresh for `recall waiting`: fetch new Slack and Google Messages,
 # then rebuild today's and yesterday's chat replays. Telegram and BlueBubbles
-# already arrive live. No search index, journal or model call; the nightly does those.
+# already arrive live. New photos in messages are described too, by the local model of
+# RECALL_VISION_URL. No search index, journal or other model call; the nightly does those.
 #
 # Uses the nightly's layout under RECALL_HOME and its lock, so the two never overlap:
 # a refresh that finds the nightly running skips, and the nightly waits for a refresh.
@@ -46,5 +47,19 @@ if [[ -f $archive/config/sources/telegram.toml ]]; then
 fi
 if [[ -d $home/bluebubbles/data ]]; then
   replay "$home/bluebubbles" bluebubbles bluebubbles || warn "BlueBubbles replay failed"
+fi
+
+# Photos are optional: a failure, such as a sleeping desktop, only means a later description.
+photos=()
+[[ ! -d $home/replays/bluebubbles/data ]] || photos+=(--messages "$home/replays/bluebubbles")
+[[ ! -d $home/replays/telegram/data ]] || photos+=(--telegram "$home/replays/telegram")
+if [[ -f $archive/.env ]] && grep -Eq "^(export )?RECALL_VISION_URL=.+" "$archive/.env" &&
+  [[ -d $home/replays/bluebubbles/data ]]; then
+  recall capture message-photos --root "$archive" "${photos[@]}" \
+    --bluebubbles-root "$home/bluebubbles" --from "$yesterday" --to "$today" \
+    --max-seconds 240 >/dev/null ||
+    echo "recall-refresh: message photo capture failed; the nightly tries again" >&2
+  replay "$archive" photos message-photo ||
+    echo "recall-refresh: message photo replay failed" >&2
 fi
 exit "$status"

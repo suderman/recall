@@ -21,11 +21,14 @@ def capture_message_photos_command(
     last: str = typer.Option(..., "--to", help="Last message day (YYYY-MM-DD)."),
     messages: Path = typer.Option(..., "--messages", help="BlueBubbles replay root to read."),
     config_root: Path = typer.Option(..., "--bluebubbles-root", help="Root with bluebubbles.toml."),
+    telegram: Path | None = typer.Option(
+        None, "--telegram", help="Telegram replay root, to read its photos as well."
+    ),
     max_images: int = typer.Option(200, "--max-images", help="Stop after fetching this many."),
     max_seconds: float = typer.Option(600.0, "--max-seconds", help="Stop after this long."),
     root: Path | None = typer.Option(None, "--root", help="Workspace root to use."),
 ) -> None:
-    """Describe the photos in BlueBubbles messages with a local model. Saves no image.
+    """Describe the photos in chat messages with a local model. Keeps no image.
 
     Needs RECALL_VISION_URL and the BlueBubbles password. With an Immich key it also
     names people in photos that are already in your library.
@@ -57,6 +60,9 @@ def capture_message_photos_command(
                     days=date_range(first, last),
                     captioner=captioner,
                     immich=immich,
+                    telegram=RecallPaths.from_root(telegram.expanduser().resolve())
+                    if telegram
+                    else None,
                     max_images=max_images,
                     max_seconds=max_seconds,
                 )
