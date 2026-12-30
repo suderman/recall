@@ -144,6 +144,10 @@ if configured IMMICH_API_KEY; then
   recall capture immich --root "$archive" --from "$photo_first" --to "$today" \
     --timezone "$tz" || photo_failed "Immich capture"
 fi
+# Learn who is named in the library, to know their faces in messages. Yesterday's will do.
+if configured IMMICH_API_KEY && configured RECALL_FACES_URL; then
+  recall faces index --root "$archive" || photo_failed "face index"
+fi
 if configured RECALL_VISION_URL && [[ -d $home/replays/bluebubbles/data ]]; then
   [[ $photos == failed ]] || photos=ok
   photo_sources+=(--source message-photo)

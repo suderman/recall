@@ -257,6 +257,15 @@ second, camera and size it was taken with. One without names is looked up again 
 runs. Nothing is uploaded to Immich, so a photo that is not in your library has a
 description and no names.
 
+To name people in the photos others send, set `RECALL_FACES_URL` to the machine learning
+server of your Immich, such as `http://photos:3003`; the Immich key then needs `face.read`
+too. `recall faces index` learns some faces of each person you have named in your library,
+nightly, and new photos are compared with them by Immich's own face model. A face gets a
+name only when several known faces agree and nobody else comes close. The pictures go to
+that server and nowhere else, and nothing in Immich changes. The index,
+`data/derived/faces.json`, describes real faces: keep it as private as the photos.
+`recall faces name PICTURE` prints who is in one as JSON.
+
 Only the running Telegram capture may use its session, so with `RECALL_VISION_URL` set it
 leaves each new photo in `data/spool/telegram-photos` (owner only), and message capture
 deletes it once described, or after 7 days. Photos from channels, protected chats and

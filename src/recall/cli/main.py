@@ -19,6 +19,8 @@ from recall.cli.entities import (
     sync_contacts_command,
 )
 from recall.cli.events import show_events, show_overlaps
+from recall.cli.faces import index_command as index_faces
+from recall.cli.faces import name_command as name_faces
 from recall.cli.journal import build as build_journals
 from recall.cli.journal import inspect as inspect_journal
 from recall.cli.journal import prepare as prepare_journal
@@ -73,6 +75,7 @@ backfill_app = typer.Typer(help="Capture bounded historical evidence into separa
 normalize_app = typer.Typer(help="Normalize captured evidence into daily events.")
 events_app = typer.Typer(help="Inspect normalized events.")
 journal_app = typer.Typer(help="Generate readable journals and preserve cited revisions.")
+faces_app = typer.Typer(help="Name people in pictures by the faces named in your library.")
 search_app = typer.Typer(help="Search history and inspect person/project evidence.")
 artifacts_app = typer.Typer(help="Inspect normalized artifact metadata.")
 entities_app = typer.Typer(help="Manage identity and entity storage.")
@@ -91,6 +94,7 @@ backfill_app.command("slack")(backfill_slack)
 app.add_typer(normalize_app, name="normalize")
 app.add_typer(events_app, name="events")
 app.add_typer(journal_app, name="journal")
+app.add_typer(faces_app, name="faces")
 app.add_typer(search_app, name="search")
 app.command("waiting")(waiting_command)
 app.add_typer(artifacts_app, name="artifacts")
@@ -206,6 +210,8 @@ app.command("rebuild")(rebuild)
 journal_app.command("build")(build_journals)
 journal_app.command("prepare")(prepare_journal)
 journal_app.command("inspect")(inspect_journal)
+faces_app.command("index")(index_faces)
+faces_app.command("name")(name_faces)
 search_app.command("index")(build_search_index)
 search_app.command("query")(search_history)
 search_app.command("status")(search_status)

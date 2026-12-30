@@ -13,6 +13,7 @@ from recall.connectors.immich.client import ImmichClient, ImmichError
 from recall.connectors.message_photos.capture import capture_message_photos
 from recall.normalize.rebuild import date_range
 from recall.photos.caption import Captioner
+from recall.photos.faces import FaceModel, FaceNamer
 from recall.storage.paths import RecallPaths
 
 
@@ -31,7 +32,8 @@ def capture_message_photos_command(
     """Describe the photos in chat messages with a local model. Keeps no image.
 
     Needs RECALL_VISION_URL and the BlueBubbles password. With an Immich key it also
-    names people in photos that are already in your library.
+    names people in photos that are already in your library, and with RECALL_FACES_URL and
+    `recall faces index` those whose faces are named there.
     """
     paths = RecallPaths.from_root(resolve_root(root))
     load_dotenv(paths.root / ".env")
@@ -47,6 +49,7 @@ def capture_message_photos_command(
         )
         raise typer.Exit(1)
     url, key = os.getenv("IMMICH_URL", ""), os.getenv("IMMICH_API_KEY", "")
+    model = FaceModel.from_env()
     try:
         with httpx.Client(timeout=60.0) as client:
             immich = ImmichClient(url, key) if url.strip() and key.strip() else None
@@ -60,6 +63,7 @@ def capture_message_photos_command(
                     days=date_range(first, last),
                     captioner=captioner,
                     immich=immich,
+                    faces=FaceNamer(paths, model) if model else None,
                     telegram=RecallPaths.from_root(telegram.expanduser().resolve())
                     if telegram
                     else None,
@@ -74,9 +78,12 @@ def capture_message_photos_command(
         raise typer.Exit(1) from exc
     finally:
         captioner.close()
+        if model is not None:
+            model.close()
     counts = " ".join(f"{name}={count}" for name, count in sorted(result.counts.items()))
     typer.echo(f"message_photos {counts or 'none'}")
     typer.echo(f"caption_error={result.caption_error or '-'}")
     typer.echo(f"library_error={result.library_error or '-'}")
+    typer.echo(f"faces_error={result.faces_error or '-'}")
     typer.echo(f"truncated={result.truncated or '-'}")
     typer.echo(f"raw={result.path}")

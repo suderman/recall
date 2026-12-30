@@ -24,6 +24,7 @@ ROUTES = (
     ("GET", re.compile(r"/api-keys/me")),
     ("GET", re.compile(r"/users/me")),
     ("POST", re.compile(r"/search/metadata")),
+    ("GET", re.compile(r"/faces")),
     ("GET", re.compile(r"/assets/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}/thumbnail")),
 )
 REQUIRED_PERMISSIONS = frozenset({"asset.read", "asset.view", "user.read"})
@@ -169,6 +170,13 @@ class ImmichClient:
         if owner is None:
             raise ImmichError("Immich /users/me: no user ID")
         return owner
+
+    def faces(self, asset_id: str) -> list[dict[str, Any]]:
+        """The faces Immich found in a photo, each with the person it gave it to."""
+        found = self._call("GET", "/faces", params={"id": asset_id})
+        if not isinstance(found, list) or not all(isinstance(face, dict) for face in found):
+            raise ImmichError("Immich /faces: unexpected response")
+        return found
 
     def preview(self, asset_id: str) -> bytes:
         """The resized preview Immich already made for its own web page."""

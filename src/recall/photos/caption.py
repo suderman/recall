@@ -53,10 +53,10 @@ def sample(
     return sorted([*marked, *evenly(rest, limit - len(marked))], key=key)
 
 
-def shrink(image: Image.Image) -> bytes:
+def shrink(image: Image.Image, side: int = 1280) -> bytes:
     """An upright JPEG small enough for the model, without the original's metadata."""
     upright = ImageOps.exif_transpose(image).convert("RGB")
-    upright.thumbnail((1280, 1280))
+    upright.thumbnail((side, side))
     clean = Image.new("RGB", upright.size)
     clean.paste(upright)
     buffer = io.BytesIO()

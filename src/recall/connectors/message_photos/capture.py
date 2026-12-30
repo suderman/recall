@@ -5,7 +5,8 @@ city, checksum and a local model's caption. BlueBubbles originals are fetched in
 and never written to disk. Telegram photos come from the running capture, the only process
 that may use its session: it leaves each in a private spool, deleted here once described.
 A photo that is also in the author's Immich library gains the people named there, on a
-later run too, since a phone may upload it or a person be named only afterwards.
+later run too, since a phone may upload it or a person be named only afterwards. In any
+other, faces are compared with those the author has named there.
 """
 
 from __future__ import annotations
@@ -31,6 +32,7 @@ from PIL import Image
 from recall.connectors.immich.client import ImmichClient, ImmichError, blank
 from recall.normalize.time import local_date_for_timestamp
 from recall.photos.caption import Captioner
+from recall.photos.faces import FaceNamer
 from recall.photos.places import place_name
 from recall.photos.spool import MAX_BYTES, SPOOL_DAYS, spooled_photo, telegram_spool
 from recall.storage.jsonl import iter_jsonl, read_jsonl, write_jsonl
@@ -46,6 +48,7 @@ class MessagePhotoResult:
     counts: Counter[str] = field(default_factory=Counter)
     caption_error: str | None = None
     library_error: str | None = None
+    faces_error: str | None = None
     truncated: str | None = None
     path: Path | None = None
 
@@ -119,6 +122,7 @@ def capture_message_photos(
     captioner: Captioner | None = None,
     immich: ImmichClient | None = None,
     telegram: RecallPaths | None = None,
+    faces: FaceNamer | None = None,
     max_images: int = 200,
     max_seconds: float = 600.0,
     now: Callable[[], datetime] = lambda: datetime.now(timezone.utc),
@@ -192,9 +196,34 @@ def capture_message_photos(
                 known = before.get("library") or {}
                 if before["status"] == "ok" and not known.get("people"):
                     now_known = library(before["image"])
+                    added = {}
                     if now_known and now_known != known:
                         result.counts["found_in_library"] += 1
-                        records.append({**before, "received_at": received_at, "library": now_known})
+                        added["library"] = now_known
+                    if (
+                        faces is not None
+                        and faces.error is None
+                        and held is None
+                        and "faces" not in before
+                        and not (now_known or {}).get("people")
+                        and fetched < max_images
+                        and time.monotonic() < deadline
+                    ):
+                        # Described before faces could be compared.
+                        fetched += 1
+                        try:
+                            data = fetch_attachment(
+                                client, server_url, password, artifact["source_object_id"]
+                            )
+                            with Image.open(io.BytesIO(data)) as image:
+                                found = faces.find(image)
+                        except (OSError, SyntaxError, ValueError, Image.DecompressionBombError):
+                            found = None
+                        if found is not None:
+                            result.counts["faces_compared"] += 1
+                            added["faces"] = found
+                    if added:
+                        records.append({**before, "received_at": received_at, **added})
                 continue
             if held is not None and not held.exists():
                 # It came before the capture kept photos, or was not to be kept.
@@ -250,6 +279,10 @@ def capture_message_photos(
                     }
                     if captioner is not None:
                         record["caption"] = captioner.caption(image)
+                    record["library"] = library(record["image"], data)
+                    if faces is not None and not (record["library"] or {}).get("people"):
+                        if (found := faces.find(image)) is not None:
+                            record["faces"] = found
             except (OSError, SyntaxError, ValueError, Image.DecompressionBombError):
                 result.counts["unreadable"] += 1
                 # A bad retry must not supersede an earlier, readable observation.
@@ -258,7 +291,6 @@ def capture_message_photos(
                 if held is not None:
                     described.append(held)
                 continue
-            record["library"] = library(record["image"], data)
             if before and not record["caption"]:
                 result.counts["waiting"] += 1
                 continue
@@ -270,6 +302,8 @@ def capture_message_photos(
             break
     if captioner is not None:
         result.caption_error = captioner.error
+    if faces is not None:
+        result.faces_error = faces.error
     # Created even when empty, so a day without photos is not a missed day.
     path = paths.raw_capture_dir(SOURCE, local_date_for_timestamp(received_at)) / FILENAME
     write_jsonl(path, records, append=True, durable=True)

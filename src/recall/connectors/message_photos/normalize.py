@@ -33,6 +33,12 @@ def _text(row: dict[str, Any]) -> str:
         parts.append(f"{verb} {when}{' in ' + image['place'] if image.get('place') else ''}.")
     if library.get("people"):
         parts.append(f"People recognized by the author's library: {', '.join(library['people'])}.")
+    if alike := (row.get("faces") or {}).get("people"):
+        if not library.get("people"):
+            parts.append(
+                "People recognized by their faces, which can be wrong, from those named in the "
+                f"author's library: {', '.join(alike)}."
+            )
     if row.get("caption"):
         parts.append(f"Shows (described by a local model): {row['caption']['text']}")
     return " ".join(parts)
@@ -56,7 +62,7 @@ def normalize_message_photos_day(paths: RecallPaths, *, date: str) -> tuple[Path
             "utc_offset": image.get("offset"),
             "place": image.get("place"),
             "camera": image.get("camera"),
-            "people": library.get("people"),
+            "people": library.get("people") or (row.get("faces") or {}).get("people"),
             "in_author_library": bool(library),
             "captioned": bool(row.get("caption")),
         }
